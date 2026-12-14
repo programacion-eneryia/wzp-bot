@@ -163,7 +163,7 @@ export class AffiliateService {
     }));
   }
 
-  async setCommissionStatus(ctx: AuthContext, id: string, status: 'pending' | 'paid' | 'canceled', note?: string) {
+  async setCommissionStatus(ctx: AuthContext, id: string, status: 'pending' | 'paid' | 'void', note?: string) {
     const patch: Record<string, unknown> = { status };
     if (note !== undefined) patch.note = note?.trim() || null;
     patch.paid_at = status === 'paid' ? new Date().toISOString() : null;

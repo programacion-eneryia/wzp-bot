@@ -44,7 +44,7 @@ function referralState(r: Summary["referrals"][number]) {
   return "activa";
 }
 
-const COMMISSION_LABEL: Record<string, string> = { pending: "pendiente", paid: "pagada", canceled: "anulada" };
+const COMMISSION_LABEL: Record<string, string> = { pending: "pendiente", paid: "pagada", void: "anulada" };
 
 export default function Affiliates() {
   const [data, setData] = useState<Summary | null>(null);

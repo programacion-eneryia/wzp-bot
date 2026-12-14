@@ -33,7 +33,7 @@ export class CreateOrgDto {
 }
 
 export class UpdateCommissionDto {
-  @IsIn(['pending', 'paid', 'canceled']) status!: 'pending' | 'paid' | 'canceled';
+  @IsIn(['pending', 'paid', 'void']) status!: 'pending' | 'paid' | 'void';
   @IsOptional() @IsString() @MaxLength(300) note?: string;
 }
 

@@ -452,7 +452,7 @@ export default function BillingAdmin({ orgs, reloadOrgs }: { orgs: OrgLite[]; re
                     <td>{c.amount.toLocaleString("es-ES", { style: "currency", currency: c.currency })}</td>
                     <td>
                       <span className={c.status === "paid" ? styles.badge : styles.badgeWarn}>
-                        {c.status === "paid" ? "pagada" : c.status === "canceled" ? "anulada" : "pendiente"}
+                        {c.status === "paid" ? "pagada" : c.status === "void" ? "anulada" : "pendiente"}
                       </span>
                     </td>
                     <td>
