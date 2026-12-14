@@ -287,3 +287,29 @@
     grid-template-columns: 1fr;
   }
 }
+
+.briefHelp {
+  margin-top: 12px;
+  padding: 10px 14px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 10px;
+  font-size: 0.92rem;
+}
+.briefHelp summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.briefSteps {
+  margin: 8px 0 4px;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+  line-height: 1.45;
+}
+.briefSteps a {
+  color: inherit;
+  text-decoration: underline;
+}
+.briefSteps code {
+  font-size: 0.85em;
+}

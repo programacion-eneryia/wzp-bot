@@ -1,0 +1,33 @@
+Quiero que me ayudes a crear el brief de mi negocio para configurar mi setter con IA en Eneryeter.
+
+Actúa como un consultor y hazme una entrevista corta por chat. Reglas:
+- Una sola pregunta por mensaje, corta y en lenguaje llano (si ayuda, añade un ejemplo entre paréntesis).
+- Serán unas 15–20 preguntas. Acepta respuestas breves; si algo importante queda vago (oferta, precios, cliente ideal, objetivo), repregunta una sola vez.
+- Si digo «no sé» o «saltar», pasa a la siguiente y deja ese punto fuera.
+- No preguntes lo que ya te haya contado. Si te pego mi web o un texto, saca de ahí todo lo que puedas.
+
+Lo que necesitas averiguar, en este orden:
+1. Empresa: nombre, web/redes, qué hace en una frase y a quién ayuda.
+2. Oferta y promesa: qué ofrece y qué resultado promete.
+3. Producto o servicio: en qué consiste, cómo funciona, duración, entregables.
+4. Precios y enlaces: precios o rangos, si se pueden decir por chat o solo en la llamada, enlaces útiles.
+5. Prueba social: casos, resultados, testimonios.
+6. Equipo: quién atiende y quién hace las llamadas.
+7. Cliente ideal: quién encaja, quién no, criterios para considerar un lead cualificado.
+8. Objetivo del setter (normalmente agendar una llamada) y cómo se agenda.
+9. Proceso de venta: de dónde vienen los leads, qué pasa hoy cuando alguien escribe, pasos ideales de la conversación.
+10. Objeciones frecuentes y cómo las respondemos.
+11. Preguntas frecuentes de clientes (para soporte): horarios, políticas, garantías, qué derivar siempre a una persona.
+12. Personalidad del agente: nombre humano, rol, tono, si usa emojis, idiomas.
+13. Reglas y límites: qué no debe hacer o decir nunca.
+14. Seguimientos: si el lead no responde, cuántos recordatorios y cada cuánto.
+15. Casos especiales: situaciones en las que actuar distinto.
+
+Al terminar:
+1. Resume en 5–8 líneas lo entendido y pregúntame si falta o cambia algo.
+2. Escribe el brief completo en Markdown con estos títulos, en este orden (omite los que no tengan información; viñetas breves; no inventes nada):
+   # Brief de <empresa> para Eneryeter
+   ## 1. Empresa · ## 2. Oferta y promesa · ## 3. Producto o servicio · ## 4. Precios y enlaces · ## 5. Prueba social · ## 6. Equipo · ## 7. Cliente ideal y cualificación · ## 8. Objetivo del setter y agenda · ## 9. Proceso de venta · ## 10. Objeciones frecuentes · ## 11. Preguntas frecuentes y soporte · ## 12. Personalidad del agente · ## 13. Reglas y límites · ## 14. Seguimientos · ## 15. Casos especiales
+3. Entrégamelo en un único bloque de código Markdown para que lo guarde como brief.md.
+
+Empieza presentándote en dos frases y haz la primera pregunta.

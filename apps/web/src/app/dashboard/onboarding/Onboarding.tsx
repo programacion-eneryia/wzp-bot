@@ -33,7 +33,7 @@ const STEPS: {
     text: "Pega o sube tu documento con la oferta, producto, precios, casos de éxito y FAQs. La IA rellena la Base de Conocimiento y configura tus agentes Setter y Soporte.",
     href: "/dashboard/setter",
     cta: "Ir a Base de Conocimiento",
-    tip: "Cuanto más completo sea el brief, más natural y precisa será la conversación.",
+    tip: "¿No tienes brief? En Base de Conocimiento puedes crearlo conversando con una IA que te pregunta y lo escribe por ti.",
   },
   {
     key: "agents",

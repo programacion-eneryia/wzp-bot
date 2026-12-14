@@ -221,7 +221,7 @@ export default function SetterForm({ isAdmin = true }: { isAdmin?: boolean }) {
             ref={fileRef}
             type="file"
             multiple
-            accept=".pdf,.docx,.txt,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+            accept=".pdf,.docx,.txt,.md,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
             className={styles.fileInput}
             onChange={(e) => {
               const fs = e.target.files;
@@ -235,9 +235,41 @@ export default function SetterForm({ isAdmin = true }: { isAdmin?: boolean }) {
             onClick={() => fileRef.current?.click()}
             disabled={generating}
           >
-            Subir PDF o Word (varios)
+            Subir PDF, Word o .md (varios)
           </button>
         </div>
+        <details className={styles.briefHelp}>
+          <summary>¿No tienes brief? Créalo conversando con una IA (10–15 min)</summary>
+          <p className={styles.aiText}>
+            En vez de rellenar un documento, una IA te hace preguntas cortas sobre tu negocio y
+            escribe el brief por ti. Luego súbelo aquí como .md.
+          </p>
+          <ul className={styles.briefSteps}>
+            <li>
+              <strong>Con Claude</strong> (claude.ai o Claude Code):{" "}
+              <a href="/brief/brief-eneryeter-skill.zip" download>
+                descarga la habilidad
+              </a>{" "}
+              e instálala (claude.ai: Ajustes → Capacidades → Habilidades → Subir; Claude Code:
+              descomprime en <code>~/.claude/skills/</code>). Después escribe «Crea mi brief para
+              Eneryeter».
+            </li>
+            <li>
+              <strong>Con ChatGPT, Gemini u otro chat</strong>:{" "}
+              <a href="/brief/prompt-brief-eneryeter.txt" target="_blank" rel="noreferrer">
+                abre este texto
+              </a>
+              , cópialo entero y pégalo como primer mensaje.
+            </li>
+            <li>
+              <strong>A mano</strong>:{" "}
+              <a href="/brief/plantilla-brief.md" download>
+                plantilla en blanco
+              </a>
+              .
+            </li>
+          </ul>
+        </details>
         {generating && (
           <p className={styles.aiText}>
             La IA está leyendo y analizando el contenido. Puede tardar unos segundos…
