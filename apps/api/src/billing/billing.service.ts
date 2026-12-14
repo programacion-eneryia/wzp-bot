@@ -9,6 +9,7 @@ import { paymentFailed, trialEnding } from '../email/email.templates';
 import type { AuthContext } from '../auth/auth.types';
 import { CreditsService, type BillingMode } from './credits.service';
 import { LiveStripe, MockStripe, type StripeGateway } from './stripe.gateway';
+import { resolveWebUrl } from '../common/web-url';
 
 type OrgBilling = {
   id: string;
@@ -107,7 +108,7 @@ export class BillingService implements OnModuleInit {
       ? new LiveStripe(key, this.config.get<string>('STRIPE_WEBHOOK_SECRET')?.trim() || null)
       : new MockStripe((e) => this.handleEvent(e));
     this.priceSetter = this.config.get<string>('STRIPE_PRICE_SETTER')?.trim() || 'price_mock_setter';
-    this.webUrl = (this.config.get<string>('WEB_URL') ?? 'http://localhost:3000').split(',')[0].trim();
+    this.webUrl = resolveWebUrl(this.config);
     this.logger.log(`Stripe en modo ${this.gateway.mode}`);
   }
 

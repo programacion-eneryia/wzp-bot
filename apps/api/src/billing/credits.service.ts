@@ -4,6 +4,7 @@ import { SupabaseService } from '../supabase/supabase.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
 import { EmailService } from '../email/email.service';
 import { creditsExhausted, creditsLow } from '../email/email.templates';
+import { resolveWebUrl } from '../common/web-url';
 
 export type BillingMode = 'legacy' | 'stripe' | 'agency_child';
 
@@ -226,7 +227,7 @@ export class CreditsService {
 
   private async maybeNotify(org: OrgCredit) {
     const { low_credit_threshold_pct } = await this.settings.getBilling();
-    const web = (this.config.get<string>('WEB_URL') ?? 'http://localhost:3000').split(',')[0].trim();
+    const web = resolveWebUrl(this.config);
     const topupUrl = `${web}/dashboard/facturacion`;
 
     if (org.credit_balance <= 0) {

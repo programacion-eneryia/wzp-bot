@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { SupabaseService } from '../supabase/supabase.service';
 import { EmailService } from '../email/email.service';
 import { teamInvite } from '../email/email.templates';
+import { resolveWebUrl } from '../common/web-url';
 
 /**
  * Operaciones de bajo nivel sobre usuarios de Supabase Auth (service role).
@@ -37,13 +38,13 @@ export class UsersAdminService {
     if (error || !tokenHash) {
       throw new BadRequestException(error?.message ?? 'No se pudo generar el enlace de acceso');
     }
-    const web = (this.config.get<string>('WEB_URL') ?? 'http://localhost:3000').split(',')[0].trim();
+    const web = resolveWebUrl(this.config);
     return `${web}/acceso?token_hash=${encodeURIComponent(tokenHash)}&type=recovery`;
   }
 
   /** URL de la página de login. */
   loginUrl(): string {
-    const web = (this.config.get<string>('WEB_URL') ?? 'http://localhost:3000').split(',')[0].trim();
+    const web = resolveWebUrl(this.config);
     return `${web}/login`;
   }
 

@@ -9,6 +9,7 @@ import { invitation as invitationTpl, welcomeAccess } from '../email/email.templ
 import { PlatformSettingsService } from '../platform/platform-settings.service';
 import type { AuthContext } from '../auth/auth.types';
 import { ProvisioningService } from './provisioning.service';
+import { resolveWebUrl } from '../common/web-url';
 
 export type InvitationRow = {
   id: string;
@@ -46,7 +47,7 @@ export class InvitationsService {
   ) {}
 
   private get webUrl() {
-    return (this.config.get<string>('WEB_URL') ?? 'http://localhost:3000').split(',')[0].trim();
+    return resolveWebUrl(this.config);
   }
 
   private withUrl<T extends { token: string }>(row: T): T & { url: string } {

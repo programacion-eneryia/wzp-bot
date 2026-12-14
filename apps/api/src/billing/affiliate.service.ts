@@ -6,6 +6,7 @@ import { PlatformSettingsService } from '../platform/platform-settings.service';
 import type { AuthContext } from '../auth/auth.types';
 import { BillingService } from './billing.service';
 import { ProvisioningService } from './provisioning.service';
+import { resolveWebUrl } from '../common/web-url';
 
 export type AffiliateSummary = {
   code: string;
@@ -57,7 +58,7 @@ export class AffiliateService {
   ) {}
 
   private get webUrl() {
-    return (this.config.get<string>('WEB_URL') ?? 'http://localhost:3000').split(',')[0].trim();
+    return resolveWebUrl(this.config);
   }
 
   /** Panel "Afiliados" de la organización activa (admins). Genera el código si no lo tiene. */

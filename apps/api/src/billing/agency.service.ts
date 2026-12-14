@@ -7,6 +7,7 @@ import { subaccountCreated } from '../email/email.templates';
 import type { AuthContext } from '../auth/auth.types';
 import { BillingService } from './billing.service';
 import { type AccountPlan, ProvisioningService } from './provisioning.service';
+import { resolveWebUrl } from '../common/web-url';
 
 export type Subaccount = {
   id: string;
@@ -203,7 +204,7 @@ export class AgencyService {
     inviter: string | null;
   }) {
     try {
-      const web = (this.config.get<string>('WEB_URL') ?? 'http://localhost:3000').split(',')[0].trim();
+      const web = resolveWebUrl(this.config);
       const to = p.agency.billing_email ?? p.inviter;
       if (!to || to.toLowerCase() === p.adminEmail.toLowerCase()) return;
       await this.email.send({
