@@ -90,6 +90,9 @@ export class LiveStripe implements StripeGateway {
       allow_promotion_codes: true,
       billing_address_collection: 'auto',
       tax_id_collection: { enabled: true },
+      // Con cliente ya creado, Stripe exige permitir actualizar nombre/dirección
+      // para poder recoger el NIF/CIF en el checkout.
+      customer_update: { name: 'auto', address: 'auto' },
       automatic_tax: { enabled: false },
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
