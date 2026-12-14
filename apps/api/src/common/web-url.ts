@@ -20,7 +20,10 @@ export function resolveWebUrl(config: ConfigService, requestOrigin?: string | nu
 
   const origin = requestOrigin?.trim().replace(/\/+$/, '');
   if (origin && candidates.some((u) => u.toLowerCase() === origin.toLowerCase())) return origin;
-  return candidates[0] ?? list[0] ?? 'http://localhost:3000';
+  // Sin origen conocido: preferimos el dominio propio al `*.vercel.app` técnico
+  // (enlaces de afiliado, correos de acceso…).
+  const custom = candidates.find((u) => !/\.vercel\.app$/i.test(hostOf(u) ?? ''));
+  return custom ?? candidates[0] ?? list[0] ?? 'http://localhost:3000';
 }
 
 function hostOf(url?: string | null): string | null {
