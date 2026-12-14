@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
@@ -72,6 +73,12 @@ export default function LoginForm() {
       <button className={styles.submit} type="submit" disabled={loading}>
         {loading ? "Entrando…" : "Entrar"}
       </button>
+
+      <p className={styles.foot} style={{ marginTop: 14 }}>
+        <Link href="/recuperar" className={styles.link}>
+          ¿Olvidaste tu contraseña?
+        </Link>
+      </p>
     </form>
   );
 }

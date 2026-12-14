@@ -14,6 +14,7 @@ import { AgentsService } from '../agents/agents.service';
 import { effectiveBehavior, type Agent } from '../agents/agents.types';
 import { StagesService } from '../stages/stages.service';
 import { GhlSyncService } from '../ghl/ghl-sync.service';
+import { CreditsService } from '../billing/credits.service';
 import { ErrorLogService } from '../platform/error-log.service';
 import { MediaService, mediaMessageContent, type MediaAsset } from '../media/media.service';
 import { newConversationsStartPaused } from '../common/flags';
@@ -48,6 +49,8 @@ const LEAD_NAME_LINK_WINDOW_MS = 14 * 24 * 60 * 60_000;
 /** Una plantilla de primer contacto más antigua que esto ya no arranca seguimientos. */
 const FIRST_CONTACT_FOLLOWUP_WINDOW_MS = 24 * 60 * 60_000;
 const RESPOND_RETRY_MS = 10 * 60_000;
+/** Reintento de respuesta cuando la organización se queda sin créditos. */
+const CREDITS_RETRY_MS = 15 * 60_000;
 const RESPOND_RETRY_WINDOW_MS = 24 * 60 * 60_000;
 const FOLLOWUP_BATCH = 10;
 /** Etapas en las que ya no tiene sentido perseguir al lead. */
@@ -121,6 +124,7 @@ export class MessagingService {
     private readonly agents: AgentsService,
     private readonly stages: StagesService,
     private readonly ghlSync: GhlSyncService,
+    private readonly credits: CreditsService,
     private readonly errorLog: ErrorLogService,
     private readonly media: MediaService,
   ) {}
@@ -1284,6 +1288,20 @@ export class MessagingService {
    * saldo) hay que reprogramarla o el lead se queda sin respuesta para siempre.
    * Solo se reintenta durante un día desde su último mensaje.
    */
+  /** Reprograma la respuesta sin registrar error (p.ej. sin créditos), solo si el lead escribió hace < 24 h. */
+  private async deferResponse(conversationId: string, delayMs: number) {
+    try {
+      await this.supabase.admin
+        .from('conversations')
+        .update({ respond_after: new Date(Date.now() + delayMs).toISOString() })
+        .eq('id', conversationId)
+        .is('respond_after', null)
+        .gte('last_inbound_at', new Date(Date.now() - RESPOND_RETRY_WINDOW_MS).toISOString());
+    } catch {
+      // el siguiente mensaje del lead lo vuelve a poner en cola
+    }
+  }
+
   private async retryResponseLater(orgId: string, conversationId: string, err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     void this.errorLog.log({
@@ -1332,6 +1350,13 @@ export class MessagingService {
         );
         return;
       }
+    }
+    // Sin créditos (cuentas con cobro automático): se aplaza y se responde en
+    // cuanto haya saldo. Las cuentas legacy nunca entran aquí.
+    if (!(await this.credits.hasCredit(orgId))) {
+      this.logger.warn(`Sin créditos (org ${orgId}); respuesta aplazada`);
+      await this.deferResponse(conversationId, CREDITS_RETRY_MS);
+      return;
     }
 
     // Qué agente atiende: override de la conversación → modo soporte confirmado
@@ -1740,6 +1765,7 @@ export class MessagingService {
       const used = await this.openrouter.tokensUsedToday(orgId);
       if (used >= cfg.daily_token_limit) return defer('tope diario de tokens alcanzado', 60);
     }
+    if (!(await this.credits.hasCredit(orgId))) return defer('sin créditos', 60);
 
     const agent = await this.agents.resolveForConversation(orgId, {
       agent_id: conv.agent_id as string | null,

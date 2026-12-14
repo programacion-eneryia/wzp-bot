@@ -1,0 +1,43 @@
+.wrap {
+  display: flex;
+  justify-content: center;
+  padding: 48px 16px;
+}
+.card {
+  max-width: 520px;
+  width: 100%;
+  background: var(--surface, rgba(255, 255, 255, 0.04));
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.1));
+  border-radius: 16px;
+  padding: 32px;
+}
+.eyebrow {
+  display: inline-block;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted, #9ca3af);
+  margin-bottom: 10px;
+}
+.title {
+  font-size: 28px;
+  margin: 0 0 12px;
+  letter-spacing: -0.02em;
+}
+.text {
+  color: var(--text-muted, #9ca3af);
+  line-height: 1.6;
+  margin: 0 0 22px;
+}
+.btn {
+  display: inline-block;
+  padding: 11px 20px;
+  border-radius: 10px;
+  background: var(--accent, #00a884);
+  color: #fff;
+  font-weight: 600;
+  text-decoration: none;
+}
+.btn:hover {
+  filter: brightness(1.08);
+}

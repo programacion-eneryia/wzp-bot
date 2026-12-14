@@ -6,6 +6,10 @@ import {
 import { SupabaseService } from '../supabase/supabase.service';
 import { UsersAdminService } from './users-admin.service';
 import { AuditService } from './audit.service';
+import { BillingService } from '../billing/billing.service';
+import { CreditsService } from '../billing/credits.service';
+import { type AccountPlan, ProvisioningService } from '../billing/provisioning.service';
+import { MockStripe } from '../billing/stripe.gateway';
 import type { AuthContext } from '../auth/auth.types';
 
 type Role = 'admin' | 'closer';
@@ -16,6 +20,9 @@ export class AdminService {
     private readonly supabase: SupabaseService,
     private readonly users: UsersAdminService,
     private readonly audit: AuditService,
+    private readonly billing: BillingService,
+    private readonly credits: CreditsService,
+    private readonly provisioning: ProvisioningService,
   ) {}
 
   // ===========================================================================
@@ -25,7 +32,9 @@ export class AdminService {
   async listOrganizations() {
     const { data: orgs, error } = await this.supabase.admin
       .from('organizations')
-      .select('id, name, slug, plan, status, seats, subscription_status, created_at')
+      .select(
+        'id, name, slug, plan, status, seats, subscription_status, created_at, kind, billing_mode, parent_organization_id, trial_ends_at, credit_balance, affiliate_code',
+      )
       .order('created_at', { ascending: false });
     if (error) throw error;
 
@@ -127,11 +136,44 @@ export class AdminService {
     };
   }
 
+  /**
+   * Alta de organización desde el panel de plataforma. Si llega `plan_type`
+   * (free / trial / paid) se hace el alta completa: organización + administrador
+   * (recibe el correo para fijar su contraseña) + créditos de prueba + afiliado.
+   * Sin `plan_type` se mantiene el alta mínima heredada (solo la organización).
+   */
   async createOrganization(
     ctx: AuthContext,
-    dto: { name: string; slug: string; plan?: string; seats?: number },
+    dto: {
+      name: string;
+      slug?: string;
+      plan?: string;
+      seats?: number;
+      kind?: 'client' | 'agency';
+      plan_type?: AccountPlan;
+      admin_email?: string;
+      admin_name?: string;
+      referred_by_organization_id?: string;
+      parent_organization_id?: string;
+    },
   ) {
-    const slug = normalizeSlug(dto.slug);
+    if (dto.plan_type) {
+      const r = await this.provisioning.provision({
+        name: dto.name,
+        kind: dto.kind ?? 'client',
+        plan: dto.plan_type,
+        adminEmail: dto.admin_email ?? null,
+        adminName: dto.admin_name ?? null,
+        parentId: dto.parent_organization_id ?? null,
+        referredBy: dto.referred_by_organization_id ?? dto.parent_organization_id ?? null,
+        actor: { userId: ctx.userId, email: ctx.email },
+      });
+      const res = await this.supabase.admin.from('organizations').select('*').eq('id', r.id).single();
+      const row = (res.data ?? {}) as Record<string, unknown>;
+      return { ...row, admin_email: r.admin_email, is_new_user: r.is_new_user };
+    }
+
+    const slug = normalizeSlug(dto.slug ?? dto.name);
     const { data, error } = await this.supabase.admin
       .from('organizations')
       .insert({
@@ -187,6 +229,84 @@ export class AdminService {
       metadata: patch as Record<string, unknown>,
     });
     return data;
+  }
+
+  /**
+   * Modo de cobro y jerarquía. Sacar una cuenta de 'legacy' la mete en el
+   * sistema de créditos: a partir de ese momento se le descuenta el consumo y
+   * con saldo 0 el agente se pausa. Por eso es una acción explícita del
+   * super-admin y queda en la auditoría.
+   */
+  async updateBillingMode(
+    ctx: AuthContext,
+    orgId: string,
+    patch: {
+      billing_mode?: 'legacy' | 'stripe' | 'agency_child';
+      kind?: 'client' | 'agency';
+      parent_organization_id?: string | null;
+      billing_email?: string;
+      affiliate_code?: string | null;
+      referred_by_organization_id?: string | null;
+    },
+  ) {
+    const update: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (patch.billing_mode !== undefined) update.billing_mode = patch.billing_mode;
+    if (patch.kind !== undefined) update.kind = patch.kind;
+    if (patch.parent_organization_id !== undefined) {
+      if (patch.parent_organization_id === orgId) throw new BadRequestException('Una organización no puede ser su propia agencia');
+      update.parent_organization_id = patch.parent_organization_id;
+    }
+    if (patch.billing_email !== undefined) update.billing_email = patch.billing_email.toLowerCase();
+    if (patch.affiliate_code !== undefined) update.affiliate_code = patch.affiliate_code?.trim() || null;
+    if (patch.referred_by_organization_id !== undefined) update.referred_by_organization_id = patch.referred_by_organization_id;
+
+    const { data, error } = await this.supabase.admin
+      .from('organizations')
+      .update(update)
+      .eq('id', orgId)
+      .select('id, name, kind, billing_mode, parent_organization_id, billing_email, affiliate_code, referred_by_organization_id')
+      .single();
+    if (error) throw new BadRequestException(error.message);
+    await this.audit.log({
+      actorId: ctx.userId,
+      actorEmail: ctx.email,
+      action: 'organization.billing_mode',
+      targetType: 'organization',
+      targetId: orgId,
+      organizationId: orgId,
+      metadata: patch as Record<string, unknown>,
+    });
+    return data;
+  }
+
+  async adjustCredits(ctx: AuthContext, orgId: string, delta: number, note: string) {
+    const balance = await this.credits.adjust(orgId, delta, note, ctx.userId);
+    await this.audit.log({
+      actorId: ctx.userId,
+      actorEmail: ctx.email,
+      action: 'organization.credits_adjust',
+      targetType: 'organization',
+      targetId: orgId,
+      organizationId: orgId,
+      metadata: { delta, note, balance },
+    });
+    return { balance };
+  }
+
+  /** Solo con Stripe simulado: genera los eventos de una renovación o un impago. */
+  async simulateStripe(orgId: string, event: 'renewal' | 'payment_failed') {
+    const gw = this.billing.stripe;
+    if (!(gw instanceof MockStripe)) throw new BadRequestException('Solo disponible con Stripe en modo simulado');
+    const org = await this.billing.org(orgId);
+    if (!org.stripe_subscription_id || !org.stripe_customer_id) throw new BadRequestException('La organización no tiene suscripción');
+    const meta = { organization_id: orgId, kind: 'subscription' };
+    if (event === 'renewal') {
+      const qty = org.kind === 'agency' ? Math.max(1, (await this.billing.children(orgId)).length) : 1;
+      await gw.simulateRenewal(org.stripe_subscription_id, org.stripe_customer_id, qty, meta);
+    } else {
+      await gw.simulatePaymentFailed(org.stripe_subscription_id, org.stripe_customer_id, meta);
+    }
+    return { ok: true };
   }
 
   async suspendOrganization(ctx: AuthContext, orgId: string, suspended: boolean) {
@@ -266,7 +386,7 @@ export class AdminService {
 
   async createUser(
     ctx: AuthContext,
-    dto: { email: string; password: string; fullName?: string; organizationId: string; role?: Role },
+    dto: { email: string; password?: string; fullName?: string; organizationId: string; role?: Role },
   ) {
     const email = dto.email.toLowerCase();
     const existing = await this.users.findByEmail(email);
@@ -274,9 +394,10 @@ export class AdminService {
     if (existing) {
       userId = existing.id;
     } else {
-      userId = await this.users.createAuthUser({ email, password: dto.password, fullName: dto.fullName });
+      userId = await this.users.createAuthUser({ email, password: dto.password ?? this.users.randomPassword(), fullName: dto.fullName });
     }
     await this.addMembership(ctx, userId, dto.organizationId, dto.role ?? 'closer');
+    void this.users.sendAccessEmail(email, dto.fullName, dto.organizationId, dto.role ?? 'closer', ctx.email, !existing);
 
     await this.audit.log({
       actorId: ctx.userId,

@@ -1,6 +1,7 @@
-import { HttpException, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { HttpException, Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../supabase/supabase.service';
+import { CreditsService } from '../billing/credits.service';
 
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
@@ -32,6 +33,8 @@ export class OpenRouterService implements OnModuleInit {
   constructor(
     private readonly config: ConfigService,
     private readonly supabase: SupabaseService,
+    // Opcional para no acoplar los tests/scripts al módulo de cobro.
+    @Optional() private readonly wallet?: CreditsService,
   ) {}
 
   onModuleInit() {
@@ -173,16 +176,24 @@ export class OpenRouterService implements OnModuleInit {
       const prompt = usage.prompt_tokens ?? 0;
       const completion = usage.completion_tokens ?? 0;
       const total = usage.total_tokens ?? prompt + completion;
-      await this.supabase.admin.from('ai_usage').insert({
-        organization_id: options.orgId,
-        conversation_id: options.conversationId ?? null,
-        model,
-        purpose: options.purpose ?? 'chat',
-        prompt_tokens: prompt,
-        completion_tokens: completion,
-        total_tokens: total,
-        cost_usd: usage.cost ?? 0,
-      });
+      const { data } = await this.supabase.admin
+        .from('ai_usage')
+        .insert({
+          organization_id: options.orgId,
+          conversation_id: options.conversationId ?? null,
+          model,
+          purpose: options.purpose ?? 'chat',
+          prompt_tokens: prompt,
+          completion_tokens: completion,
+          total_tokens: total,
+          cost_usd: usage.cost ?? 0,
+        })
+        .select('id')
+        .single();
+      // Descuenta del monedero de créditos (no hace nada en cuentas legacy).
+      if (this.wallet && options.orgId && data?.id && usage.cost) {
+        await this.wallet.consume(options.orgId, usage.cost, data.id as string);
+      }
     } catch (err) {
       this.logger.warn(`No se pudo registrar el consumo de IA: ${String(err)}`);
     }
@@ -198,5 +209,20 @@ export class OpenRouterService implements OnModuleInit {
       .eq('organization_id', orgId)
       .gte('created_at', startOfDay.toISOString());
     return (data ?? []).reduce((sum, r) => sum + ((r.total_tokens as number) ?? 0), 0);
+  }
+
+  /**
+   * Saldo de la cuenta de OpenRouter (créditos comprados vs. consumidos).
+   * Lo usa el cron para avisar antes de que el setter se quede sin saldo (402).
+   */
+  async credits(): Promise<{ total: number; used: number; remaining: number }> {
+    const res = await fetch('https://openrouter.ai/api/v1/credits', {
+      headers: { Authorization: `Bearer ${this.apiKey}` },
+    });
+    if (!res.ok) throw new Error(`OpenRouter credits ${res.status}`);
+    const body = (await res.json()) as { data?: { total_credits?: number; total_usage?: number } };
+    const total = Number(body.data?.total_credits ?? 0);
+    const used = Number(body.data?.total_usage ?? 0);
+    return { total, used, remaining: Math.max(0, total - used) };
   }
 }

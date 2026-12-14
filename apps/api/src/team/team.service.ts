@@ -58,7 +58,7 @@ export class TeamService {
 
   async createMember(
     ctx: AuthContext,
-    dto: { email: string; password: string; fullName?: string; role?: Role },
+    dto: { email: string; password?: string; fullName?: string; role?: Role },
   ) {
     this.assertAdmin(ctx);
     await this.assertSeatsAvailable(ctx.organizationId);
@@ -67,7 +67,7 @@ export class TeamService {
     const existing = await this.users.findByEmail(email);
     const userId = existing
       ? existing.id
-      : await this.users.createAuthUser({ email, password: dto.password, fullName: dto.fullName });
+      : await this.users.createAuthUser({ email, password: dto.password ?? this.users.randomPassword(), fullName: dto.fullName });
 
     const { error } = await this.supabase.admin
       .from('memberships')
@@ -76,6 +76,7 @@ export class TeamService {
         { onConflict: 'organization_id,user_id' },
       );
     if (error) throw new BadRequestException(error.message);
+    void this.users.sendAccessEmail(email, dto.fullName, ctx.organizationId, dto.role ?? 'closer', ctx.email, !existing);
 
     await this.audit.log({
       actorId: ctx.userId,

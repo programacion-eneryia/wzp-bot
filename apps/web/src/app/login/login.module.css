@@ -156,3 +156,19 @@
   color: var(--text-faint);
   text-align: center;
 }
+
+.link {
+  color: var(--text-muted, #9ca3af);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.link:hover {
+  color: var(--text, #fff);
+}
+
+.ok {
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: #34d399;
+}

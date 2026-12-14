@@ -2,6 +2,8 @@ export type OrgMembership = {
   organizationId: string;
   role: 'admin' | 'closer';
   organizationName?: string | null;
+  /** Si el acceso viene por ser admin de la agencia padre, id de esa agencia. */
+  viaAgencyId?: string | null;
 };
 
 export type AuthContext = {

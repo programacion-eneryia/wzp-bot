@@ -24,19 +24,22 @@ export default async function DashboardHome() {
     .select("organization_id")
     .eq("user_id", user.id);
   const cookieOrg = (await cookies()).get("org_id")?.value ?? null;
-  const orgId =
-    memRows?.find((m) => m.organization_id === cookieOrg)?.organization_id ??
-    memRows?.[0]?.organization_id ??
-    null;
+  // La cookie puede apuntar a una subcuenta de agencia (sin membresía propia):
+  // RLS ya limita la consulta a las organizaciones a las que el usuario accede.
+  const candidates = [cookieOrg, memRows?.[0]?.organization_id ?? null].filter((v): v is string => Boolean(v));
 
-  // Primera vez en una organización nueva → tour de onboarding.
-  if (orgId) {
+  // Agencias: su panel es "Mis subcuentas". Primera vez en una organización
+  // nueva (cliente) → tour de onboarding.
+  for (const orgId of candidates) {
     const { data: org } = await supabase
       .from("organizations")
-      .select("onboarding_completed_at")
+      .select("onboarding_completed_at, kind")
       .eq("id", orgId)
       .maybeSingle();
-    if (org && !org.onboarding_completed_at) redirect("/dashboard/onboarding");
+    if (!org) continue;
+    if (org.kind === "agency") redirect("/dashboard/subcuentas");
+    if (!org.onboarding_completed_at) redirect("/dashboard/onboarding");
+    break;
   }
 
   const firstName = (profile?.full_name ?? "").trim().split(/\s+/)[0] || null;

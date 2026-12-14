@@ -30,6 +30,8 @@ import { WhatsAppCloudModule } from './whatsapp-cloud/whatsapp-cloud.module';
 import { WebhooksModule } from './webhooks/webhooks.module';
 import { WorkflowsModule } from './workflows/workflows.module';
 import { MediaModule } from './media/media.module';
+import { EmailModule } from './email/email.module';
+import { BillingModule } from './billing/billing.module';
 
 @Module({
   imports: [
@@ -44,6 +46,8 @@ import { MediaModule } from './media/media.module';
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 120 }]),
     CommonModule,
     PlatformModule,
+    EmailModule,
+    BillingModule,
     AuthModule,
     AdminModule,
     TeamModule,

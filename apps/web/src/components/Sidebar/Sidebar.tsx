@@ -29,6 +29,12 @@ type Props = {
   homeHref: string;
   /** Nº de canales desconectados: marca Configuración / Canales con un punto rojo. */
   channelAlerts?: number;
+  /** La organización activa es una agencia (muestra "Subcuentas"). */
+  isAgency?: boolean;
+  /** La organización usa el cobro automático / créditos (muestra "Facturación"). */
+  showBilling?: boolean;
+  /** La organización tiene programa de afiliados (código) o es agencia: muestra "Afiliados". */
+  showAffiliates?: boolean;
 };
 
 /** Rutas que viven dentro de "Configuración" (barra lateral propia). */
@@ -67,12 +73,31 @@ const ADMIN_NAV: NavGroup[] = [
   },
 ];
 
-function bottomNav(isAdmin: boolean): NavItem[] {
+function bottomNav(isAdmin: boolean, isAgency: boolean, showBilling: boolean, showAffiliates: boolean): NavItem[] {
   const items: NavItem[] = [];
+  // Las agencias tienen su propio menú principal (ver AGENCY_NAV).
+  if (isAdmin && !isAgency && showAffiliates) items.push({ label: "Afiliados", href: "/dashboard/afiliados", icon: "⟡" });
+  if (isAdmin && !isAgency && showBilling) items.push({ label: "Facturación", href: "/dashboard/facturacion", icon: "◇" });
   if (isAdmin) items.push({ label: "Equipo", href: "/dashboard/team", icon: "☺" });
-  items.push({ label: "Configuración", href: "/dashboard/channels", icon: "⚙" });
+  if (!isAgency) items.push({ label: "Configuración", href: "/dashboard/channels", icon: "⚙" });
   return items;
 }
+
+/**
+ * Panel de agencia (acordado 14-dic): sencillo, estilo "panel de administración".
+ * La agencia crea y gestiona sus subcuentas y entra en ellas; el CRM, los chats
+ * y la configuración del agente viven dentro de cada subcuenta.
+ */
+const AGENCY_NAV: NavGroup[] = [
+  {
+    label: "Agencia",
+    items: [
+      { label: "Subcuentas", href: "/dashboard/subcuentas", icon: "▦" },
+      { label: "Afiliados", href: "/dashboard/afiliados", icon: "⟡" },
+      { label: "Facturación", href: "/dashboard/facturacion", icon: "◇" },
+    ],
+  },
+];
 
 function mainNav(onboardingDone: boolean): NavGroup[] {
   const top: NavItem[] = [];
@@ -115,10 +140,13 @@ export default function Sidebar({
   onboardingDone,
   homeHref,
   channelAlerts = 0,
+  isAgency = false,
+  showBilling = false,
+  showAffiliates = false,
 }: Props) {
   const pathname = usePathname() ?? "";
   const router = useRouter();
-  const inSettings = !isPlatformAdmin && SETTINGS_PREFIXES.some((p) => pathname.startsWith(p));
+  const inSettings = !isPlatformAdmin && !isAgency && SETTINGS_PREFIXES.some((p) => pathname.startsWith(p));
   const [menuOpen, setMenuOpen] = useState(false);
   const [theme, setTheme] = useState<Theme>("dark");
   const [loggingOut, setLoggingOut] = useState(false);
@@ -155,9 +183,9 @@ export default function Sidebar({
         }))
       : gs;
   const groups = withAlert(
-    isPlatformAdmin ? ADMIN_NAV : inSettings ? SETTINGS_NAV : mainNav(onboardingDone),
+    isPlatformAdmin ? ADMIN_NAV : isAgency ? AGENCY_NAV : inSettings ? SETTINGS_NAV : mainNav(onboardingDone),
   );
-  const bottom = (isPlatformAdmin || inSettings ? [] : bottomNav(isAdmin)).map((it) =>
+  const bottom = (isPlatformAdmin || inSettings ? [] : bottomNav(isAdmin, isAgency, showBilling, showAffiliates)).map((it) =>
     it.href === "/dashboard/channels" && channelAlerts > 0 ? { ...it, alert: true } : it,
   );
 
@@ -218,7 +246,7 @@ export default function Sidebar({
           <div key={group.label ?? gi} className={styles.group}>
             {group.label && <span className={styles.groupLabel}>{group.label}</span>}
             {group.items.map(renderItem)}
-            {!isPlatformAdmin && !inSettings && gi === 0 && <hr className={styles.divider} />}
+            {!isPlatformAdmin && !isAgency && !inSettings && gi === 0 && <hr className={styles.divider} />}
           </div>
         ))}
       </nav>
@@ -232,7 +260,7 @@ export default function Sidebar({
               <span className={styles.menuEmail}>{email}</span>
               <span className={styles.menuRole}>{role}</span>
             </div>
-            {!isPlatformAdmin && (
+            {!isPlatformAdmin && !isAgency && (
               <Link
                 href="/dashboard/channels"
                 className={`${styles.menuItem} ${styles.desktopOnly}`}

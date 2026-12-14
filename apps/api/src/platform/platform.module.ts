@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import { AllExceptionsFilter } from './all-exceptions.filter';
 import { ErrorLogService } from './error-log.service';
 import { PlatformSettingsService } from './platform-settings.service';
+import { BalanceAlertService } from './balance-alert.service';
 
 /**
  * Servicios transversales de plataforma (ajustes globales, log de errores y el
@@ -10,7 +11,7 @@ import { PlatformSettingsService } from './platform-settings.service';
  */
 @Global()
 @Module({
-  providers: [PlatformSettingsService, ErrorLogService, AllExceptionsFilter],
-  exports: [PlatformSettingsService, ErrorLogService, AllExceptionsFilter],
+  providers: [PlatformSettingsService, ErrorLogService, AllExceptionsFilter, BalanceAlertService],
+  exports: [PlatformSettingsService, ErrorLogService, AllExceptionsFilter, BalanceAlertService],
 })
 export class PlatformModule {}

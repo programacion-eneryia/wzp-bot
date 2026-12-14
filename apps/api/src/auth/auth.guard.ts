@@ -70,6 +70,27 @@ export class AuthGuard implements CanActivate {
       };
     });
 
+    // Modo agencia: los admins de una agencia son admins de todas sus
+    // subcuentas sin necesidad de membresía explícita.
+    const agencyIds = memberships.filter((m) => m.role === 'admin').map((m) => m.organizationId);
+    if (agencyIds.length > 0) {
+      const { data: children } = await this.supabase.admin
+        .from('organizations')
+        .select('id, name, status, parent_organization_id')
+        .in('parent_organization_id', agencyIds);
+      for (const c of children ?? []) {
+        const id = c.id as string;
+        if (memberships.some((m) => m.organizationId === id)) continue;
+        statusByOrg.set(id, c.status as string | undefined);
+        memberships.push({
+          organizationId: id,
+          role: 'admin',
+          organizationName: (c.name as string) ?? null,
+          viaAgencyId: c.parent_organization_id as string,
+        });
+      }
+    }
+
     if (memberships.length === 0 && !isPlatformAdmin) {
       throw new UnauthorizedException('El usuario no pertenece a ninguna organización');
     }
@@ -84,8 +105,14 @@ export class AuthGuard implements CanActivate {
     }
 
     // Bloqueo si la org activa está suspendida (salvo super admin de plataforma).
-    if (active && !isPlatformAdmin && statusByOrg.get(active.organizationId) === 'suspended') {
-      throw new ForbiddenException('Esta organización está suspendida. Contacta con soporte.');
+    // Se deja pasar la facturación y el perfil para que el admin pueda pagar y
+    // reactivar la cuenta por sí mismo.
+    const suspended = Boolean(active && !isPlatformAdmin && statusByOrg.get(active.organizationId) === 'suspended');
+    if (suspended) {
+      const path = (req.path ?? req.url ?? '').split('?')[0];
+      if (!SUSPENDED_ALLOWED.some((p) => path.startsWith(p))) {
+        throw new ForbiddenException('Esta organización está suspendida. Revisa la facturación o contacta con soporte.');
+      }
     }
 
     const auth: AuthContext = {
@@ -98,6 +125,9 @@ export class AuthGuard implements CanActivate {
       memberships,
     };
     req.auth = auth;
+
+    // Suspendida: no se cachea, para que la ruta se compruebe en cada petición.
+    if (suspended) return true;
 
     if (authCache.size >= AUTH_CACHE_MAX) authCache.clear();
     authCache.set(cacheKey, {
@@ -115,5 +145,7 @@ export class AuthGuard implements CanActivate {
  * AUTH_CACHE_MS en aplicarse.
  */
 const AUTH_CACHE_MS = 60_000;
+/** Rutas accesibles aunque la organización esté suspendida (pagar/reactivar). */
+const SUSPENDED_ALLOWED = ['/api/billing', '/api/auth/me', '/api/me'];
 const AUTH_CACHE_MAX = 500;
 const authCache = new Map<string, { auth: AuthContext; expires: number }>();

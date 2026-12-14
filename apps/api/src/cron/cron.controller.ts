@@ -13,9 +13,13 @@ import { CryptoService } from '../common/crypto.service';
 import { MessagingService } from '../messaging/messaging.service';
 import { WorkflowEngineService } from '../workflows/workflow-engine.service';
 import { ChannelsService } from '../channels/channels.service';
+import { BalanceAlertService } from '../platform/balance-alert.service';
+import { BillingService } from '../billing/billing.service';
 
 /** Cada cuántos minutos se comprueba contra el proveedor el estado real de los canales. */
 const CHANNEL_RECONCILE_EVERY_MIN = 5;
+/** Minuto de cada hora en el que se comprueba el saldo del proveedor de IA. */
+const BALANCE_CHECK_MINUTE = 7;
 
 /**
  * Cron de procesamiento asíncrono. En Vercel se configura en `vercel.json`
@@ -36,6 +40,8 @@ export class CronController {
     private readonly messaging: MessagingService,
     private readonly workflows: WorkflowEngineService,
     private readonly channels: ChannelsService,
+    private readonly balance: BalanceAlertService,
+    private readonly billing: BillingService,
   ) {}
 
   @Get('tick')
@@ -90,6 +96,26 @@ export class CronController {
         if (r.changed) this.logger.log(`Canales reconciliados con el proveedor: ${r.changed} de ${r.checked} corregidos`);
       } catch (err) {
         this.logger.warn(`No se pudo comprobar el estado de los canales: ${String(err)}`);
+      }
+    }
+    // Saldo del proveedor de IA: una vez por hora. Si se agota, el setter se
+    // cae para todos los clientes, así que avisamos con antelación.
+    if (new Date().getMinutes() === BALANCE_CHECK_MINUTE) {
+      try {
+        await this.balance.check();
+      } catch (err) {
+        this.logger.warn(`No se pudo comprobar el saldo del proveedor de IA: ${String(err)}`);
+      }
+    }
+    // Una vez al día (04:30 UTC): suspende las cuentas con cobro automático cuyo
+    // pago lleva fallando más que el periodo de gracia. No toca cuentas legacy.
+    const now = new Date();
+    if (now.getUTCHours() === 4 && now.getUTCMinutes() === 30) {
+      try {
+        const n = await this.billing.suspendOverdue();
+        if (n) this.logger.warn(`Organizaciones suspendidas por impago: ${n}`);
+      } catch (err) {
+        this.logger.warn(`No se pudo revisar los impagos: ${String(err)}`);
       }
     }
     return { ok: true, responses, proactive, followups, workflows, channelsChanged };

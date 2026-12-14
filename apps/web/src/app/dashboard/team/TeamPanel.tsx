@@ -43,14 +43,14 @@ export default function TeamPanel() {
   }
 
   function create() {
-    if (!email.trim() || !pass.trim()) {
-      setError("Email y contraseña son obligatorios");
+    if (!email.trim()) {
+      setError("El email es obligatorio");
       return;
     }
     void run(async () => {
       await apiFetch("/api/team/members", {
         method: "POST",
-        body: JSON.stringify({ email, password: pass, role }),
+        body: JSON.stringify({ email, password: pass.trim() || undefined, role }),
       });
       setEmail("");
       setPass("");
@@ -91,7 +91,7 @@ export default function TeamPanel() {
         <h2 className={styles.cardTitle}>Añadir usuario</h2>
         <div className={styles.formRow}>
           <input className={styles.input} placeholder="email" value={email} onChange={(e) => setEmail(e.target.value)} />
-          <input className={styles.input} placeholder="contraseña" value={pass} onChange={(e) => setPass(e.target.value)} />
+          <input className={styles.input} placeholder="contraseña (vacío = la elige por correo)" value={pass} onChange={(e) => setPass(e.target.value)} />
           <select className={styles.input} value={role} onChange={(e) => setRole(e.target.value)}>
             <option value="closer">closer</option>
             <option value="admin">admin</option>

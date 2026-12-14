@@ -16,7 +16,8 @@ import { TeamService } from './team.service';
 
 class CreateMemberDto {
   @IsEmail() @MaxLength(160) email!: string;
-  @IsString() @MinLength(8) @MaxLength(72) password!: string;
+  /** Opcional: sin contraseña, el usuario recibe un correo para crearla. */
+  @IsOptional() @IsString() @MinLength(8) @MaxLength(72) password?: string;
   @IsOptional() @IsString() @MaxLength(120) fullName?: string;
   @IsOptional() @IsIn(['admin', 'closer']) role?: 'admin' | 'closer';
 }

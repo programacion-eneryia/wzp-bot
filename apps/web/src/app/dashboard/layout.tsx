@@ -5,6 +5,7 @@ import OrgSwitcher from "@/components/OrgSwitcher/OrgSwitcher";
 import ImpersonationBanner from "@/components/ImpersonationBanner/ImpersonationBanner";
 import MobileGate from "@/components/MobileGate/MobileGate";
 import ChannelAlerts, { type ChannelAlert } from "@/components/ChannelAlerts/ChannelAlerts";
+import SuspendedGate from "@/components/SuspendedGate/SuspendedGate";
 import { createClient } from "@/lib/supabase/server";
 import styles from "./dashboard.module.css";
 
@@ -48,6 +49,25 @@ export default async function DashboardLayout({
     };
   });
 
+  // Modo agencia: los admins de una agencia también entran en sus subcuentas.
+  const agencyIds = memberships.filter((m) => m.role === "admin").map((m) => m.organization_id);
+  if (agencyIds.length > 0) {
+    const { data: children } = await supabase
+      .from("organizations")
+      .select("id, name, slug, plan")
+      .in("parent_organization_id", agencyIds);
+    for (const c of children ?? []) {
+      if (memberships.some((m) => m.organization_id === c.id)) continue;
+      memberships.push({
+        organization_id: c.id as string,
+        role: "admin",
+        name: (c.name as string) ?? "Subcuenta",
+        plan: (c.plan as string) ?? "setter",
+        slug: (c.slug as string) ?? "",
+      });
+    }
+  }
+
   const cookieOrg = (await cookies()).get("org_id")?.value ?? null;
   const active =
     memberships.find((m) => m.organization_id === cookieOrg) ?? memberships[0] ?? null;
@@ -55,18 +75,29 @@ export default async function DashboardLayout({
   const org: OrgInfo = active ? { name: active.name, slug: active.slug, plan: active.plan } : null;
 
   // Onboarding: solo para organizaciones nuevas (las existentes ya lo tienen
-  // marcado como completado en la migración 0025).
+  // marcado como completado en la migración 0025). Aprovechamos la consulta
+  // para saber el tipo (agencia) y el modo de cobro de la organización activa.
   let onboardingDone = true;
-  if (active && !isPlatformAdmin) {
+  let isAgency = false;
+  let billingMode = "legacy";
+  let suspended = false;
+  let neverSubscribed = false;
+  let showAffiliates = false;
+  if (active) {
     const { data: orgRow } = await supabase
       .from("organizations")
-      .select("onboarding_completed_at")
+      .select("onboarding_completed_at, kind, billing_mode, status, stripe_subscription_id, affiliate_code")
       .eq("id", active.organization_id)
       .maybeSingle();
-    onboardingDone = Boolean(orgRow?.onboarding_completed_at);
+    if (!isPlatformAdmin) onboardingDone = Boolean(orgRow?.onboarding_completed_at);
+    isAgency = orgRow?.kind === "agency";
+    billingMode = (orgRow?.billing_mode as string | null) ?? "legacy";
+    suspended = !isPlatformAdmin && orgRow?.status === "suspended";
+    neverSubscribed = !orgRow?.stripe_subscription_id;
+    showAffiliates = isAgency || Boolean(orgRow?.affiliate_code);
   }
 
-  const homeHref = isPlatformAdmin ? "/dashboard/admin" : "/dashboard";
+  const homeHref = isPlatformAdmin ? "/dashboard/admin" : isAgency ? "/dashboard/subcuentas" : "/dashboard";
 
   // Canales que estuvieron conectados y se han caído: alerta global + punto
   // rojo en la barra lateral. Solo de la organización activa.
@@ -107,6 +138,9 @@ export default async function DashboardLayout({
         onboardingDone={onboardingDone}
         homeHref={homeHref}
         channelAlerts={channelAlerts.length}
+        isAgency={isAgency}
+        showBilling={billingMode !== "legacy"}
+        showAffiliates={showAffiliates}
       />
 
       <div className={styles.main}>
@@ -127,7 +161,15 @@ export default async function DashboardLayout({
         <div className={styles.content}>
           <ImpersonationBanner />
           <ChannelAlerts initial={channelAlerts} isAdmin={role === "admin"} />
-          <MobileGate enabled={!isPlatformAdmin}>{children}</MobileGate>
+          <SuspendedGate
+            suspended={suspended}
+            neverSubscribed={neverSubscribed}
+            billingMode={billingMode}
+            isAdmin={role === "admin"}
+            orgName={org?.name ?? "tu cuenta"}
+          >
+            <MobileGate enabled={!isPlatformAdmin && !isAgency}>{children}</MobileGate>
+          </SuspendedGate>
         </div>
       </div>
     </div>

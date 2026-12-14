@@ -1,5 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { CreditsService } from '../billing/credits.service';
 import { OpenRouterService } from '../openrouter/openrouter.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import { SetterConfigService } from '../setter/setter-config.service';
@@ -21,6 +22,7 @@ export class TagClassifierService {
     private readonly setterConfig: SetterConfigService,
     private readonly tags: TagsService,
     private readonly config: ConfigService,
+    @Optional() private readonly credits?: CreditsService,
   ) {}
 
   /**
@@ -67,6 +69,7 @@ export class TagClassifierService {
         const used = await this.openrouter.tokensUsedToday(orgId);
         if (used >= cfg.daily_token_limit) return;
       }
+      if (this.credits && !(await this.credits.hasCredit(orgId))) return;
 
       const { data: history } = await this.supabase.admin
         .from('messages')

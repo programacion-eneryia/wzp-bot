@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import { startImpersonation } from "@/lib/impersonation";
+import BillingAdmin from "./BillingAdmin";
 import styles from "./admin.module.css";
 
 type Org = {
@@ -14,6 +15,12 @@ type Org = {
   status: string;
   seats: number | null;
   member_count: number;
+  kind?: "client" | "agency";
+  billing_mode?: "legacy" | "stripe" | "agency_child";
+  parent_organization_id?: string | null;
+  trial_ends_at?: string | null;
+  credit_balance?: number;
+  affiliate_code?: string | null;
 };
 
 type Membership = { organizationId: string; role: string; organizationName: string };
@@ -91,6 +98,16 @@ type Billing = {
   totals: { total_paid_usd: number; mrr_usd: number };
 };
 
+type ProviderBalance = {
+  total: number;
+  used: number;
+  remaining: number;
+  dailyBurnUsd: number;
+  daysLeft: number | null;
+  low: boolean;
+  checkedAt: string;
+};
+
 type Tab = "orgs" | "users" | "costs" | "billing" | "training" | "errors" | "audit";
 
 const TAB_LABEL: Record<Tab, string> = {
@@ -112,6 +129,7 @@ export default function AdminPanel() {
   const [users, setUsers] = useState<User[]>([]);
   const [audit, setAudit] = useState<AuditLog[]>([]);
   const [costs, setCosts] = useState<Costs | null>(null);
+  const [balance, setBalance] = useState<ProviderBalance | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [basePrompt, setBasePrompt] = useState("");
   const [errors, setErrors] = useState<ErrorLog[]>([]);
@@ -137,6 +155,10 @@ export default function AdminPanel() {
   }, []);
   const loadCosts = useCallback(async () => {
     setCosts(await apiFetch<Costs>("/api/admin/costs"));
+    // El saldo del proveedor es informativo: si falla no bloquea la tabla.
+    apiFetch<ProviderBalance>("/api/admin/costs/balance")
+      .then(setBalance)
+      .catch(() => setBalance(null));
   }, []);
   const loadSettings = useCallback(async () => {
     const s = await apiFetch<Settings>("/api/admin/settings");
@@ -177,23 +199,47 @@ export default function AdminPanel() {
 
   // ---- Organizaciones ----
   const [orgName, setOrgName] = useState("");
-  const [orgSlug, setOrgSlug] = useState("");
-  const [orgPlan, setOrgPlan] = useState("free");
+  const [orgKind, setOrgKind] = useState<"client" | "agency">("client");
+  const [orgPlanType, setOrgPlanType] = useState<"free" | "trial" | "paid">("trial");
+  const [orgEmail, setOrgEmail] = useState("");
+  const [orgAdminName, setOrgAdminName] = useState("");
+  const [orgReferrer, setOrgReferrer] = useState("");
+  const [orgCreated, setOrgCreated] = useState<string | null>(null);
 
   function createOrg() {
-    if (!orgName.trim() || !orgSlug.trim()) {
-      setError("Nombre y slug son obligatorios");
+    if (!orgName.trim()) {
+      setError("El nombre es obligatorio");
       return;
     }
+    if (orgEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(orgEmail.trim())) {
+      setError("Correo del administrador no válido");
+      return;
+    }
+    const name = orgName;
+    const email = orgEmail.trim();
     void run(
       () =>
         apiFetch("/api/admin/organizations", {
           method: "POST",
-          body: JSON.stringify({ name: orgName, slug: orgSlug, plan: orgPlan }),
+          body: JSON.stringify({
+            name,
+            kind: orgKind,
+            plan_type: orgPlanType,
+            admin_email: email || undefined,
+            admin_name: orgAdminName.trim() || undefined,
+            referred_by_organization_id: orgReferrer || undefined,
+          }),
         }),
       async () => {
+        setOrgCreated(
+          email
+            ? `"${name}" creada. ${email} recibirá un correo para fijar su contraseña y entrar.`
+            : `"${name}" creada sin administrador: añade uno desde Usuarios.`,
+        );
         setOrgName("");
-        setOrgSlug("");
+        setOrgEmail("");
+        setOrgAdminName("");
+        setOrgReferrer("");
         await loadOrgs();
       },
     );
@@ -239,8 +285,8 @@ export default function AdminPanel() {
   const [uRole, setURole] = useState("closer");
 
   function createUser() {
-    if (!uEmail.trim() || !uPass.trim() || !uOrg) {
-      setError("Email, contraseña y organización son obligatorios");
+    if (!uEmail.trim() || !uOrg) {
+      setError("Email y organización son obligatorios");
       return;
     }
     void run(
@@ -249,7 +295,7 @@ export default function AdminPanel() {
           method: "POST",
           body: JSON.stringify({
             email: uEmail,
-            password: uPass,
+            password: uPass.trim() || undefined,
             organizationId: uOrg,
             role: uRole,
           }),
@@ -404,15 +450,55 @@ export default function AdminPanel() {
       {tab === "orgs" && (
         <>
           <section className={styles.card}>
-            <h2 className={styles.cardTitle}>Crear organización</h2>
+            <h2 className={styles.cardTitle}>Crear cuenta</h2>
             <div className={styles.formRow}>
-              <input className={styles.input} placeholder="Nombre" value={orgName} onChange={(e) => setOrgName(e.target.value)} />
-              <input className={styles.input} placeholder="slug" value={orgSlug} onChange={(e) => setOrgSlug(e.target.value)} />
-              <input className={styles.input} placeholder="plan" value={orgPlan} onChange={(e) => setOrgPlan(e.target.value)} />
+              <input className={styles.input} placeholder="Nombre de la empresa" value={orgName} onChange={(e) => setOrgName(e.target.value)} />
+              <select className={styles.input} value={orgKind} onChange={(e) => setOrgKind(e.target.value as "client" | "agency")}>
+                <option value="client">Cliente</option>
+                <option value="agency">Agencia (cuenta de administración)</option>
+              </select>
+              <select className={styles.input} value={orgPlanType} onChange={(e) => setOrgPlanType(e.target.value as "free" | "trial" | "paid")}>
+                <option value="trial">Periodo de prueba (sin tarjeta)</option>
+                <option value="paid">De pago (activa al pagar)</option>
+                <option value="free">Gratis (sin cobro, uso interno)</option>
+              </select>
+            </div>
+            <div className={styles.formRow}>
+              <input
+                className={styles.input}
+                type="email"
+                placeholder="Correo del administrador"
+                value={orgEmail}
+                onChange={(e) => setOrgEmail(e.target.value)}
+              />
+              <input
+                className={styles.input}
+                placeholder="Nombre de la persona (opcional)"
+                value={orgAdminName}
+                onChange={(e) => setOrgAdminName(e.target.value)}
+              />
+              <select className={styles.input} value={orgReferrer} onChange={(e) => setOrgReferrer(e.target.value)}>
+                <option value="">Sin afiliado</option>
+                {orgs
+                  .filter((o) => o.affiliate_code || o.kind === "agency")
+                  .map((o) => (
+                    <option key={o.id} value={o.id}>
+                      Afiliado: {o.name}
+                      {o.affiliate_code ? ` (${o.affiliate_code})` : ""}
+                    </option>
+                  ))}
+              </select>
               <button className={styles.saveBtn} onClick={createOrg} disabled={busy}>
-                Crear
+                Crear y enviar acceso
               </button>
             </div>
+            <span className={styles.hint}>
+              El administrador recibe un correo con un enlace para fijar su contraseña (no hace falta escribirla aquí).
+              Prueba: entra sin tarjeta durante los días configurados con créditos limitados. De pago: solo ve Facturación hasta
+              activar la suscripción. Gratis: sin cobro ni créditos (como las cuentas antiguas). Si eliges un afiliado, cobrará
+              comisión por cada mes que pague esta cuenta.
+            </span>
+            {orgCreated && <p className={styles.hint} style={{ color: "#34d399" }}>{orgCreated}</p>}
           </section>
 
           <ul className={styles.list}>
@@ -425,6 +511,8 @@ export default function AdminPanel() {
                   </span>
                   <span className={styles.hint}>
                     {o.slug} · plan {o.plan} · {o.member_count} usuarios{o.seats ? ` / ${o.seats}` : ""}
+                    {o.kind === "agency" && " · agencia"}
+                    {o.billing_mode && o.billing_mode !== "legacy" && ` · ${o.billing_mode === "stripe" ? "cobro automático" : "subcuenta de agencia"}`}
                   </span>
                 </div>
                 <div className={styles.actions}>
@@ -450,7 +538,7 @@ export default function AdminPanel() {
             <h2 className={styles.cardTitle}>Crear usuario</h2>
             <div className={styles.formRow}>
               <input className={styles.input} placeholder="email" value={uEmail} onChange={(e) => setUEmail(e.target.value)} />
-              <input className={styles.input} placeholder="contraseña" value={uPass} onChange={(e) => setUPass(e.target.value)} />
+              <input className={styles.input} placeholder="contraseña (vacío = la elige por correo)" value={uPass} onChange={(e) => setUPass(e.target.value)} />
               <select className={styles.input} value={uOrg} onChange={(e) => setUOrg(e.target.value)}>
                 <option value="">Organización…</option>
                 {orgs.map((o) => (
@@ -530,6 +618,22 @@ export default function AdminPanel() {
 
       {tab === "costs" && (
         <>
+          {balance && (
+            <section className={styles.card} style={balance.low ? { borderColor: "#f59e0b" } : undefined}>
+              <h2 className={styles.cardTitle}>
+                Saldo del proveedor de IA: ${balance.remaining.toFixed(2)}
+                {balance.low && " · ⚠ saldo bajo"}
+              </h2>
+              <span className={styles.hint}>
+                Gasto medio {balance.dailyBurnUsd.toFixed(2)} $/día (últimos 7 días)
+                {balance.daysLeft !== null && ` → unos ${balance.daysLeft} días de margen`}. Comprados $
+                {balance.total.toFixed(0)}, consumidos ${balance.used.toFixed(2)}. Si el saldo llega a cero el
+                agente deja de responder en todas las cuentas; se avisa por correo a los administradores cuando
+                queda poco.
+              </span>
+            </section>
+          )}
+
           <section className={styles.card}>
             <h2 className={styles.cardTitle}>Costes del mes en curso</h2>
             <span className={styles.hint}>
@@ -627,10 +731,12 @@ export default function AdminPanel() {
 
       {tab === "billing" && (
         <>
+          <BillingAdmin orgs={orgs} reloadOrgs={loadOrgs} />
+
           <section className={styles.card}>
-            <h2 className={styles.cardTitle}>Facturación de subcuentas</h2>
+            <h2 className={styles.cardTitle}>Pagos manuales (cuentas legacy)</h2>
             <span className={styles.hint}>
-              Cobro manual por ahora (registra los pagos que recibas). MRR (suscripciones activas):{" "}
+              Registro manual de los pagos de las cuentas sin cobro automático. MRR (suscripciones activas):{" "}
               <strong>${billing?.totals.mrr_usd.toFixed(2) ?? "0.00"}</strong> · Total cobrado:{" "}
               <strong>${billing?.totals.total_paid_usd.toFixed(2) ?? "0.00"}</strong>
             </span>
