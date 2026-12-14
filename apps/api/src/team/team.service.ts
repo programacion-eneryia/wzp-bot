@@ -76,7 +76,7 @@ export class TeamService {
         { onConflict: 'organization_id,user_id' },
       );
     if (error) throw new BadRequestException(error.message);
-    void this.users.sendAccessEmail(email, dto.fullName, ctx.organizationId, dto.role ?? 'closer', ctx.email, !existing);
+    await this.users.sendAccessEmail(email, dto.fullName, ctx.organizationId, dto.role ?? 'closer', ctx.email, !existing);
 
     await this.audit.log({
       actorId: ctx.userId,

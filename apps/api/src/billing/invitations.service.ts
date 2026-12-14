@@ -92,7 +92,7 @@ export class InvitationsService {
 
     if (dto.send_email && row.email) {
       const { trial_days, plan_price_eur } = await this.settings.getBilling();
-      void this.email.send({
+      await this.email.send({
         to: row.email,
         template: 'invitation',
         content: invitationTpl({
@@ -192,7 +192,7 @@ export class InvitationsService {
       .eq('id', inv.id);
 
     const { trial_days } = await this.settings.getBilling();
-    void this.email.send({
+    await this.email.send({
       to: email,
       template: 'welcome_access',
       organizationId: orgId,

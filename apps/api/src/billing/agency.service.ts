@@ -156,7 +156,7 @@ export class AgencyService {
       auditAction: 'agency.subaccount.create',
     });
 
-    void this.notifyAgency({ agency, subaccountName: r.name, adminEmail: r.admin_email ?? dto.admin_email, inviter: ctx.email });
+    await this.notifyAgency({ agency, subaccountName: r.name, adminEmail: r.admin_email ?? dto.admin_email, inviter: ctx.email });
     return { id: r.id, name: r.name, slug: r.slug, admin_email: r.admin_email ?? dto.admin_email.trim().toLowerCase(), plan };
   }
 

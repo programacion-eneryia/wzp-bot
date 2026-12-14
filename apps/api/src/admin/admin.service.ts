@@ -397,7 +397,7 @@ export class AdminService {
       userId = await this.users.createAuthUser({ email, password: dto.password ?? this.users.randomPassword(), fullName: dto.fullName });
     }
     await this.addMembership(ctx, userId, dto.organizationId, dto.role ?? 'closer');
-    void this.users.sendAccessEmail(email, dto.fullName, dto.organizationId, dto.role ?? 'closer', ctx.email, !existing);
+    await this.users.sendAccessEmail(email, dto.fullName, dto.organizationId, dto.role ?? 'closer', ctx.email, !existing);
 
     await this.audit.log({
       actorId: ctx.userId,

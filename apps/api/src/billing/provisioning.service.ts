@@ -152,8 +152,9 @@ export class ProvisioningService {
     }
 
     // Correo de acceso (con enlace para fijar contraseña si el usuario es nuevo y no la eligió él).
+    // Se espera (no fire-and-forget): en serverless el proceso se congela al responder.
     if (email && input.sendAccessEmail !== false) {
-      void this.sendAccess({ orgId, name, email, adminName: input.adminName ?? null, isAgency: input.kind === 'agency', needsPassword: isNew && !input.password, plan: input.plan, trialDays: trial_days });
+      await this.sendAccess({ orgId, name, email, adminName: input.adminName ?? null, isAgency: input.kind === 'agency', needsPassword: isNew && !input.password, plan: input.plan, trialDays: trial_days });
     }
 
     await this.audit.log({
