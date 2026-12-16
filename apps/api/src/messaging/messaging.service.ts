@@ -87,6 +87,12 @@ type IncomingEvent = {
   senderProviderId?: string;
   /** El mensaje salió de NUESTRA cuenta (eco): bot, agente o humano en el móvil. */
   fromSelf?: boolean;
+  /**
+   * Eco de un mensaje nuestro SIN texto (nota de voz, imagen, vídeo…): `text`
+   * es la descripción ("[Nota de voz] …") y `mediaKind` el tipo del adjunto,
+   * para distinguir un archivo que mandó el bot de uno que mandó una persona.
+   */
+  mediaKind?: 'audio' | 'image' | 'video' | 'document' | 'sticker';
   /** Cuándo se envió de verdad (según WhatsApp), ISO. El webhook puede llegar bastante después. */
   sentAt?: string;
 };
@@ -172,7 +178,7 @@ export class MessagingService {
 
       // Leemos el último mensaje directamente de Unipile: así no dependemos del
       // formato exacto del webhook (que varía) para el texto y el remitente.
-      const evt = await this.resolveIncoming(payload, accountId, chatId);
+      const evt = await this.resolveIncoming(payload, accountId, chatId, { orgId, channelId: channel.id as string });
       if (!evt) return;
 
       // Eco de un mensaje SALIENTE de nuestra cuenta: si no lo envió el bot ni
@@ -525,6 +531,7 @@ export class MessagingService {
     payload: Record<string, unknown>,
     accountId: string,
     chatId: string,
+    owner: { orgId: string; channelId: string },
   ): Promise<IncomingEvent | null> {
     const senderName = extractSenderName(payload);
     const senderProviderId = extractSenderProviderId(payload);
@@ -535,17 +542,15 @@ export class MessagingService {
     const sentAt = extractTimestamp(payload);
     if (isFromSelf(payload)) {
       const echoText = extractText(payload);
-      if (!echoText) return null;
-      return {
-        accountId,
-        chatId,
-        text: echoText,
-        messageId: payload.message_id ? String(payload.message_id) : undefined,
-        senderName,
-        senderProviderId,
-        fromSelf: true,
-        sentAt,
-      };
+      const messageId = payload.message_id ? String(payload.message_id) : undefined;
+      if (echoText) {
+        return { accountId, chatId, text: echoText, messageId, senderName, senderProviderId, fromSelf: true, sentAt };
+      }
+      // Sin texto: una nota de voz, una foto… que alguien del equipo mandó desde
+      // el móvil (o un archivo del bot). Antes se descartaba aquí mismo y la IA
+      // seguía contestando como si nada: la persona hablaba con el lead y el
+      // bot también. Lo describimos y lo tratamos como eco.
+      return this.resolveSelfMediaEcho(payload, accountId, chatId, owner, messageId, senderName, senderProviderId, sentAt);
     }
 
     // Texto e id que viajan EN el webhook. Es la fuente fiable: no depende de que
@@ -590,7 +595,24 @@ export class MessagingService {
       if (payloadId) {
         try {
           const full = await this.unipile.getMessage(payloadId);
-          if (full.is_sender === 1 || full.is_sender === true) return null;
+          if (full.is_sender === 1 || full.is_sender === true) {
+            // Nuestro y sin texto: eco de un archivo (del bot o de una persona
+            // desde el móvil). Se trata como eco, no se descarta.
+            const fullText = (full.text ?? '').trim();
+            if (fullText) {
+              return { accountId, chatId, text: fullText, messageId: payloadId, senderName, senderProviderId, fromSelf: true, sentAt };
+            }
+            return this.resolveSelfMediaEcho(
+              { ...payload, attachments: full.attachments?.length ? full.attachments : payload.attachments },
+              accountId,
+              chatId,
+              owner,
+              payloadId,
+              senderName,
+              senderProviderId,
+              sentAt,
+            );
+          }
           const fullText = (full.text ?? '').trim();
           if (fullText) text = fullText;
           if (full.attachments?.length) atts = normalizeAttachments(full.attachments);
@@ -651,12 +673,22 @@ export class MessagingService {
     messageId: string | undefined,
     accountId: string,
   ): Promise<string> {
-    if (!atts.length) return '';
+    return (await this.describeAttachmentsDetailed(atts, messageId, accountId)).text;
+  }
+
+  private async describeAttachmentsDetailed(
+    atts: UnipileAttachment[],
+    messageId: string | undefined,
+    accountId: string,
+  ): Promise<{ text: string; kind: IncomingEvent['mediaKind'] }> {
+    if (!atts.length) return { text: '', kind: undefined };
     const parts: string[] = [];
+    let kind: IncomingEvent['mediaKind'];
     for (const a of atts) {
       const type = String(a.type ?? '').toLowerCase();
       const mime = String(a.mimetype ?? '');
       if (type === 'audio' || mime.startsWith('audio/')) {
+        kind ??= 'audio';
         let transcript: string | null = null;
         if (messageId && a.id) {
           try {
@@ -669,18 +701,104 @@ export class MessagingService {
             this.logger.warn(`No se pudo transcribir la nota de voz: ${String(err)}`);
           }
         }
+        if (!transcript) {
+          void this.errorLog.log({
+            level: 'warn',
+            source: 'webhook',
+            message: `Nota de voz sin transcribir (mensaje ${messageId ?? '?'}): el bot solo verá "[Nota de voz que no se ha podido escuchar]"`,
+          });
+        }
         parts.push(transcript ? `[Nota de voz] ${transcript}` : '[Nota de voz que no se ha podido escuchar]');
       } else if (type === 'img' || type === 'image' || mime.startsWith('image/')) {
+        kind ??= 'image';
         parts.push('[Imagen]');
       } else if (type === 'video' || mime.startsWith('video/')) {
+        kind ??= 'video';
         parts.push('[Vídeo]');
       } else if (type === 'sticker' || type === 'gif') {
+        kind ??= 'sticker';
         parts.push('[Sticker]');
       } else if (type === 'file' || type === 'document' || mime) {
+        kind ??= 'document';
         parts.push(a.file_name ? `[Documento: ${String(a.file_name)}]` : '[Documento]');
       }
     }
-    return parts.join('\n');
+    return { text: parts.join('\n'), kind };
+  }
+
+  /**
+   * Eco de un mensaje NUESTRO sin texto: nota de voz, foto, vídeo o documento.
+   * Lo describe (la nota de voz se transcribe) y lo devuelve como eco para que
+   * `handleOwnOutboundEcho` decida si lo mandó el bot (se ignora) o una persona
+   * desde el móvil (se guarda y pausa la IA). Si no hay adjunto, no hay nada
+   * que tratar.
+   */
+  private async resolveSelfMediaEcho(
+    payload: Record<string, unknown>,
+    accountId: string,
+    chatId: string,
+    owner: { orgId: string; channelId: string },
+    messageId: string | undefined,
+    senderName: string | undefined,
+    senderProviderId: string | undefined,
+    sentAt: string | undefined,
+  ): Promise<IncomingEvent | null> {
+    let atts = normalizeAttachments(payload.attachments);
+    if (!atts.length && messageId) {
+      try {
+        const full = await this.unipile.getMessage(messageId);
+        if (full.attachments?.length) atts = normalizeAttachments(full.attachments);
+      } catch (err) {
+        this.logger.warn(`No se pudo leer el mensaje propio ${messageId} en Unipile: ${String(err)}`);
+      }
+    }
+    if (!atts.length) return null;
+
+    // Si el bot (o un agente desde el portal) acaba de mandar un archivo de este
+    // tipo a este chat, el eco es suyo: fuera, sin pagar una transcripción.
+    const kind = attachmentKind(atts[0]);
+    const conv = await this.findByChat(owner.orgId, owner.channelId, chatId, 'id');
+    if (conv && messageId && (await this.messageExists(conv.id as string, messageId))) return null;
+    if (conv && kind) {
+      // El envío del bot se guarda justo después de salir: si el eco llega
+      // antes, esperamos un poco antes de transcribir (cuesta dinero).
+      for (let i = 0; i <= 1; i++) {
+        if (i > 0) await sleep(ECHO_GRACE_MS);
+        if (await this.sentMediaRecently(conv.id as string, kind)) return null;
+      }
+    }
+
+    const { text } = await this.describeAttachmentsDetailed(atts, messageId, accountId);
+    if (!text) return null;
+    return {
+      accountId,
+      chatId,
+      text,
+      messageId,
+      senderName,
+      senderProviderId,
+      fromSelf: true,
+      mediaKind: kind,
+      sentAt,
+    };
+  }
+
+  /** ¿Hemos enviado nosotros (bot o portal) un archivo de este tipo a esta conversación hace poco? */
+  private async sentMediaRecently(conversationId: string, kind: NonNullable<IncomingEvent['mediaKind']>): Promise<boolean> {
+    const since = new Date(Date.now() - 15 * 60_000).toISOString();
+    const { data } = await this.supabase.admin
+      .from('messages')
+      .select('metadata')
+      .eq('conversation_id', conversationId)
+      .in('role', ['assistant', 'agent'])
+      .gte('created_at', since)
+      .not('metadata->media', 'is', null)
+      .order('created_at', { ascending: false })
+      .limit(10);
+    return (data ?? []).some((m) => {
+      const media = (m.metadata as { media?: { kind?: string } } | null)?.media;
+      return media?.kind === kind || (kind === 'sticker' && media?.kind === 'image');
+    });
   }
 
   /**
@@ -728,12 +846,12 @@ export class MessagingService {
       if (!conv) {
         // Nadie tenía este chat. Si el texto es de un envío nuestro reciente en
         // otra conversación (carrera con startChat), no es manual: fuera.
-        if (await this.sentByUsRecently(orgId, text)) return;
+        if (!evt.mediaKind && (await this.sentByUsRecently(orgId, text))) return;
         // ¿Es la plantilla de primer contacto que GHL manda a cada lead nuevo?
         // A veces GHL envía el WhatsApp pero no llega a avisarnos del lead: si
         // el texto es el mismo que el de los últimos leads, es un lead más (IA
         // activa y seguimientos), no una persona escribiendo desde el móvil.
-        const templateSource = await this.firstContactTemplateSource(orgId, text);
+        const templateSource = evt.mediaKind ? null : await this.firstContactTemplateSource(orgId, text);
         conv = await this.createFromManualEcho(orgId, channel, evt, contact, templateSource);
         if (!conv) return;
         this.logger.log(
@@ -752,6 +870,9 @@ export class MessagingService {
       // por manual y pausaría la IA (ocurrió en producción).
       const wanted = normalizeForCompare(text);
       const isOurs = async () => {
+        // Un archivo no se compara por texto: es nuestro si el bot o el portal
+        // mandaron un archivo de ese tipo a este chat hace poco.
+        if (evt.mediaKind) return this.sentMediaRecently(conv!.id as string, evt.mediaKind);
         const since = new Date(Date.now() - 15 * 60_000).toISOString();
         const { data: recent } = await this.supabase.admin
           .from('messages')
@@ -785,7 +906,9 @@ export class MessagingService {
         .select('id', { count: 'exact', head: true })
         .eq('conversation_id', conv.id)
         .in('role', ['assistant', 'agent']);
-      const firstContact = (priorMsgs ?? 0) === 0 && Boolean(conv.mode_locked || conv.source);
+      // (La plantilla de primer contacto es texto: una nota de voz o una foto
+      // siempre las manda una persona.)
+      const firstContact = !evt.mediaKind && (priorMsgs ?? 0) === 0 && Boolean(conv.mode_locked || conv.source);
 
       const sentAt = echoCreatedAt(evt);
       await this.supabase.admin.from('messages').insert({
@@ -797,6 +920,7 @@ export class MessagingService {
         metadata: {
           message_id: evt.messageId ?? null,
           source: firstContact ? 'external_first_contact' : 'manual_echo',
+          ...(evt.mediaKind ? { media_echo: evt.mediaKind } : {}),
         },
       });
 
@@ -2678,6 +2802,19 @@ function normalizeAttachments(raw: unknown): UnipileAttachment[] {
       file_name: (a.file_name ?? a.attachment_name ?? a.name) as string | undefined,
       file_size: (a.file_size ?? a.attachment_size) as number | undefined,
     }));
+}
+
+/** Tipo de un adjunto en los términos de la biblioteca de archivos (`media_assets.kind`). */
+function attachmentKind(a: UnipileAttachment | undefined): IncomingEvent['mediaKind'] {
+  if (!a) return undefined;
+  const type = String(a.type ?? '').toLowerCase();
+  const mime = String(a.mimetype ?? '');
+  if (type === 'audio' || mime.startsWith('audio/')) return 'audio';
+  if (type === 'img' || type === 'image' || mime.startsWith('image/')) return 'image';
+  if (type === 'video' || mime.startsWith('video/')) return 'video';
+  if (type === 'sticker' || type === 'gif') return 'sticker';
+  if (type === 'file' || type === 'document' || mime) return 'document';
+  return undefined;
 }
 
 /** Copia del payload acotada para guardarla en el panel de errores. */

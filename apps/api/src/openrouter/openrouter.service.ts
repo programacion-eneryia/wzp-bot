@@ -18,6 +18,24 @@ export type ChatOptions = {
   purpose?: string;
 };
 
+export type ChatResult = {
+  content: string;
+  /** `length` = el modelo se quedó sin tokens y la salida está cortada. */
+  finishReason: string | null;
+};
+
+/**
+ * Modelos multimodales para transcribir notas de voz, por orden de preferencia.
+ * OpenRouter retira modelos sin aviso (gemini-2.5-flash desapareció y durante
+ * dos semanas NINGUNA nota de voz se transcribió), así que si uno responde que
+ * no existe se prueba el siguiente.
+ */
+const AUDIO_MODEL_FALLBACKS = [
+  'google/gemini-2.5-flash-lite',
+  'google/gemini-3.1-flash-lite',
+  'mistralai/voxtral-small-24b-2507',
+];
+
 /**
  * Cliente para OpenRouter (gateway OpenAI-compatible a múltiples LLMs).
  * Centraliza la API key, la selección de modelo y el REGISTRO DE CONSUMO
@@ -45,6 +63,11 @@ export class OpenRouterService implements OnModuleInit {
   }
 
   async chat(messages: ChatMessage[], options: ChatOptions = {}): Promise<string> {
+    return (await this.chatDetailed(messages, options)).content;
+  }
+
+  /** Como `chat`, pero devuelve también por qué terminó el modelo (p.ej. `length`). */
+  async chatDetailed(messages: ChatMessage[], options: ChatOptions = {}): Promise<ChatResult> {
     const model = options.model ?? this.defaultModel;
     const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
@@ -77,7 +100,7 @@ export class OpenRouterService implements OnModuleInit {
     }
 
     const data = JSON.parse(text) as {
-      choices?: { message?: { content?: string } }[];
+      choices?: { message?: { content?: string }; finish_reason?: string | null }[];
       usage?: {
         prompt_tokens?: number;
         completion_tokens?: number;
@@ -91,11 +114,19 @@ export class OpenRouterService implements OnModuleInit {
       void this.recordUsage(options, model, data.usage);
     }
 
-    const content = data.choices?.[0]?.message?.content?.trim();
+    const choice = data.choices?.[0];
+    const content = choice?.message?.content?.trim();
     if (!content) {
       throw new HttpException('El modelo no devolvió respuesta', 502);
     }
-    return content;
+    const finishReason = choice?.finish_reason ?? null;
+    if (finishReason === 'length') {
+      this.logger.warn(
+        `El modelo ${model} agotó max_tokens (${options.maxTokens ?? 600}); la respuesta puede estar cortada` +
+          (options.conversationId ? ` (conv ${options.conversationId})` : ''),
+      );
+    }
+    return { content, finishReason };
   }
 
   /**
@@ -114,52 +145,61 @@ export class OpenRouterService implements OnModuleInit {
         : /wav/i.test(mime)
           ? 'wav'
           : 'mp3';
-    const model = this.config.get<string>('OPENROUTER_AUDIO_MODEL') ?? 'google/gemini-2.5-flash';
-    const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': this.referer,
-        'X-Title': 'WZP Setter',
-      },
-      body: JSON.stringify({
-        model,
-        temperature: 0,
-        max_tokens: 1500,
-        usage: { include: true },
-        messages: [
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text:
-                  'Transcribe literalmente esta nota de voz en su idioma original. ' +
-                  'Devuelve solo la transcripción, sin comillas ni comentarios. ' +
-                  'Si no hay voz inteligible, responde exactamente: [inaudible]',
-              },
-              { type: 'input_audio', input_audio: { data: audio.toString('base64'), format } },
-            ],
-          },
-        ],
-      }),
-    });
-    const text = await res.text();
-    if (!res.ok) {
-      this.logger.error(`OpenRouter (audio) ${res.status}: ${text}`);
-      return null;
-    }
-    const data = JSON.parse(text) as {
-      choices?: { message?: { content?: string } }[];
-      usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cost?: number };
+    const preferred = this.config.get<string>('OPENROUTER_AUDIO_MODEL')?.trim();
+    const models = [...new Set([preferred, ...AUDIO_MODEL_FALLBACKS].filter((m): m is string => Boolean(m)))];
+    const body = {
+      temperature: 0,
+      max_tokens: 1500,
+      usage: { include: true },
+      messages: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'text',
+              text:
+                'Transcribe literalmente esta nota de voz en su idioma original. ' +
+                'Devuelve solo la transcripción, sin comillas ni comentarios. ' +
+                'Si no hay voz inteligible, responde exactamente: [inaudible]',
+            },
+            { type: 'input_audio', input_audio: { data: audio.toString('base64'), format } },
+          ],
+        },
+      ],
     };
-    if (options.orgId && data.usage) {
-      void this.recordUsage({ ...options, purpose: 'transcribe' }, model, data.usage);
+
+    for (const model of models) {
+      const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': this.referer,
+          'X-Title': 'WZP Setter',
+        },
+        body: JSON.stringify({ model, ...body }),
+      });
+      const text = await res.text();
+      if (!res.ok) {
+        this.logger.error(`OpenRouter (audio, ${model}) ${res.status}: ${text}`);
+        // Modelo retirado / no disponible / sin proveedor: probamos el siguiente.
+        // Otros errores (sin saldo, petición inválida) no mejoran cambiando de modelo.
+        if ([400, 404, 429, 502, 503].includes(res.status)) continue;
+        return null;
+      }
+      const data = JSON.parse(text) as {
+        choices?: { message?: { content?: string } }[];
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; cost?: number };
+      };
+      if (options.orgId && data.usage) {
+        void this.recordUsage({ ...options, purpose: 'transcribe' }, model, data.usage);
+      }
+      const out = data.choices?.[0]?.message?.content?.trim() ?? '';
+      if (!out || /^\[inaudible\]$/i.test(out)) return null;
+      return out;
     }
-    const out = data.choices?.[0]?.message?.content?.trim() ?? '';
-    if (!out || /^\[inaudible\]$/i.test(out)) return null;
-    return out;
+    this.logger.error(`Ningún modelo de audio disponible (${models.join(', ')}); la nota de voz queda sin transcribir`);
+    return null;
   }
 
   private async recordUsage(

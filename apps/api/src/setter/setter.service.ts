@@ -45,6 +45,13 @@ export type RespondOptions = {
   persist?: boolean;
 };
 
+/**
+ * Tope de tokens de salida por respuesta. Solo se paga lo que el modelo escribe
+ * de verdad (una respuesta normal son 100-500 tokens); el tope alto evita que
+ * una respuesta con razonamiento largo salga vacía o cortada.
+ */
+const RESPOND_MAX_TOKENS = 2500;
+
 type StoredMessage = {
   id: string;
   role: 'contact' | 'assistant' | 'agent' | 'system';
@@ -84,14 +91,35 @@ export class SetterService {
     if (!ctx) return [];
     const { cfg, agent, messages, timezone, mediaAssets } = ctx;
 
-    let rawModel = await this.openrouter.chat(messages, {
-      model: this.modelFor(agent, cfg),
+    const model = this.modelFor(agent, cfg);
+    const first = await this.openrouter.chatDetailed(messages, {
+      model,
       orgId,
       conversationId,
       purpose: 'respond',
-      // Margen para el bloque privado de razonamiento sin recortar el mensaje.
-      maxTokens: 800,
+      // Margen de sobra para el bloque privado de razonamiento + el mensaje.
+      // Con 800 se cortaba: Claude razona largo y el lead recibía la respuesta
+      // vacía o a medias (en producción, ~3 % de las respuestas).
+      maxTokens: RESPOND_MAX_TOKENS,
     });
+    let rawModel = first.content;
+    if (first.finishReason === 'length') {
+      // Se quedó sin tokens: si el corte cayó dentro del mensaje, lo que hay es
+      // media respuesta. Se pide otra vez, breve, antes que mandar algo a medias.
+      this.logger.warn(`Conversación ${conversationId}: respuesta cortada por longitud; se vuelve a generar más breve`);
+      rawModel = await this.openrouter.chat(
+        [
+          ...messages,
+          { role: 'assistant', content: rawModel },
+          {
+            role: 'user',
+            content:
+              '[INSTRUCCIÓN DEL SISTEMA. Este texto NO lo ha escrito la persona.] Tu respuesta se ha cortado y la persona NO la ha recibido. Vuelve a escribir ÚNICAMENTE lo que le dirías, completo pero breve (como mucho tres mensajes cortos), sin razonamiento previo.',
+          },
+        ],
+        { model, orgId, conversationId, purpose: 'respond', maxTokens: RESPOND_MAX_TOKENS },
+      );
+    }
 
     // La persona pidió hablar más tarde: el modelo lo marca y el sistema
     // retoma la conversación a esa hora (sin seguimientos antes).
@@ -122,7 +150,7 @@ export class SetterService {
               '[INSTRUCCIÓN DEL SISTEMA. Este texto NO lo ha escrito la persona.] Eso era tu razonamiento, no un mensaje: la persona NO lo ha recibido. Escribe ahora ÚNICAMENTE lo que le dirías a ella, en segunda persona, breve y natural. Sin analizar, sin explicar qué vas a hacer.',
           },
         ],
-        { model: this.modelFor(agent, cfg), orgId, conversationId, purpose: 'respond' },
+        { model, orgId, conversationId, purpose: 'respond', maxTokens: RESPOND_MAX_TOKENS },
       );
       bubbles = this.toBubblesWithMedia(
         extractResumeDirective(rawModel, timezone).text,
@@ -136,13 +164,16 @@ export class SetterService {
     // Persistimos cada burbuja como un mensaje del asistente (salvo que el
     // llamador prefiera persistir él mismo según se vayan enviando).
     if (persist && bubbles.length > 0) {
+      // Si la burbuja lleva archivo, el texto guardado incluye SIEMPRE la marca
+      // "[Audio: …]": es lo que el modelo ve en el historial del turno siguiente.
+      // Sin ella no sabía que ya lo había enviado y lo volvía a mandar.
       const rows = bubbles.map((b) => ({
         conversation_id: conversationId,
         organization_id: orgId,
         role: 'assistant' as const,
-        content:
-          b.content ||
-          (b.media ? mediaMessageContent({ kind: b.media.kind as MediaAsset['kind'], name: b.media.name }) : ''),
+        content: b.media
+          ? mediaMessageContent({ kind: b.media.kind as MediaAsset['kind'], name: b.media.name }, b.content)
+          : b.content,
         ...(b.media ? { metadata: { media: b.media, source: 'ai' } } : {}),
       }));
       const { error } = await this.supabase.admin.from('messages').insert(rows);
