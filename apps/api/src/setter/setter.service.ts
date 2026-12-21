@@ -4,6 +4,7 @@ import { OpenRouterService, type ChatMessage } from '../openrouter/openrouter.se
 import { SupabaseService } from '../supabase/supabase.service';
 import { CalendarService } from '../calendar/calendar.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
+import { ErrorLogService } from '../platform/error-log.service';
 import { AgentsService } from '../agents/agents.service';
 import { effectiveBehavior, type Agent } from '../agents/agents.types';
 import { StagesService } from '../stages/stages.service';
@@ -73,6 +74,7 @@ export class SetterService {
     private readonly agents: AgentsService,
     private readonly stages: StagesService,
     private readonly media: MediaService,
+    private readonly errorLog: ErrorLogService,
   ) {}
 
   /**
@@ -167,6 +169,11 @@ export class SetterService {
       // Si la burbuja lleva archivo, el texto guardado incluye SIEMPRE la marca
       // "[Audio: …]": es lo que el modelo ve en el historial del turno siguiente.
       // Sin ella no sabía que ya lo había enviado y lo volvía a mandar.
+      //
+      // OJO: todas las filas deben tener LAS MISMAS claves. PostgREST rechaza la
+      // inserción en bloque si no ("All object keys must match"): cuando una
+      // burbuja llevaba `metadata` y las demás no, NINGUNA se guardaba, el
+      // modelo no veía su propio turno y volvía a saludar y a mandar el audio.
       const rows = bubbles.map((b) => ({
         conversation_id: conversationId,
         organization_id: orgId,
@@ -174,10 +181,18 @@ export class SetterService {
         content: b.media
           ? mediaMessageContent({ kind: b.media.kind as MediaAsset['kind'], name: b.media.name }, b.content)
           : b.content,
-        ...(b.media ? { metadata: { media: b.media, source: 'ai' } } : {}),
+        metadata: b.media ? { media: b.media, source: 'ai' } : {},
       }));
       const { error } = await this.supabase.admin.from('messages').insert(rows);
-      if (error) this.logger.error(`No se pudieron guardar las respuestas: ${error.message}`);
+      if (error) {
+        this.logger.error(`No se pudieron guardar las respuestas (${conversationId}): ${error.message}`);
+        void this.errorLog.log({
+          level: 'error',
+          source: 'respond',
+          message: `No se pudo guardar la respuesta del bot en la conversación ${conversationId}: ${error.message}`,
+          organizationId: orgId,
+        });
+      }
 
       await this.supabase.admin
         .from('conversations')
@@ -278,6 +293,54 @@ export class SetterService {
 
     // Como mucho dos burbujas: un seguimiento no es una parrafada.
     return this.toBubbles(raw, cfg, agent).slice(0, 2);
+  }
+
+  /**
+   * Mensaje redactado por la IA a partir de una INDICACIÓN del negocio (nodo
+   * «Mensaje con IA» de los workflows): p. ej. «pregúntale qué le está costando,
+   * distinto cada vez» o «mándale el caso que encaje con su problema». El modelo
+   * conoce el agente, la Base de Conocimiento, el historial y la biblioteca de
+   * archivos, así que puede adjuntar uno con la marca [[ARCHIVO: …]].
+   * Devuelve [] si el modelo decide que no procede escribir (NO_MENSAJE).
+   */
+  async composeMessage(
+    orgId: string,
+    conversationId: string,
+    instruction: string,
+    opts: RespondOptions = {},
+  ): Promise<Bubble[]> {
+    const ctx = await this.buildContext(orgId, conversationId, opts);
+    if (!ctx) return [];
+    const { cfg, agent, messages, timezone, mediaAssets, nowText } = ctx;
+    const model = this.modelFor(agent, cfg);
+
+    const last = messages[messages.length - 1];
+    const leadSpokeLast = last?.role === 'user';
+    messages.push({
+      role: 'user',
+      content:
+        `[INSTRUCCIÓN DEL SISTEMA — MENSAJE PROGRAMADO. Este texto NO lo ha escrito la persona${leadSpokeLast ? '' : '; la persona no ha dicho nada nuevo'}.]\n` +
+        `Ahora es ${nowText}. El negocio ha programado que le escribas ahora con esta indicación:\n` +
+        `«${instruction.trim()}»\n` +
+        `- Escribe SOLO el mensaje para la persona, en tu estilo habitual y teniendo en cuenta todo el historial (no repitas lo ya dicho ni vuelvas a saludar si ya os habéis saludado).\n` +
+        `- Breve: una a tres burbujas como mucho.\n` +
+        (mediaAssets.length
+          ? `- Si la indicación pide enviar un archivo de la biblioteca, elige el que mejor encaje con lo que la persona ha contado y usa su marca; si ninguno encaja o ya se lo enviaste, no mandes ninguno.\n`
+          : '') +
+        `- Si escribirle ahora sería inoportuno (ya se despidió, pidió que no le escribas, ya agendó o la conversación se cerró), responde EXACTAMENTE: NO_MENSAJE`,
+    });
+
+    const raw = await this.openrouter.chat(messages, {
+      model,
+      orgId,
+      conversationId,
+      purpose: 'workflow_message',
+      temperature: 0.7,
+      maxTokens: RESPOND_MAX_TOKENS,
+    });
+    if (/NO_MENSAJE/i.test(raw) || !raw.trim()) return [];
+    const text = extractResumeDirective(raw, timezone).text;
+    return this.toBubblesWithMedia(text, cfg, agent, mediaAssets, conversationId).slice(0, 3);
   }
 
   private modelFor(agent: Agent, cfg: { model: string | null }): string | undefined {

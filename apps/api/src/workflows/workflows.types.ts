@@ -14,8 +14,12 @@ export type WorkflowTrigger =
 export type NodeType =
   | 'start'
   | 'message'
+  /** La IA redacta el mensaje a partir de una indicación (distinto para cada lead; puede adjuntar un archivo). */
+  | 'ai_message'
   /** Envía un archivo de la biblioteca (audio, vídeo, imagen, documento) con texto opcional. */
   | 'send_media'
+  /** Pausa la IA en la conversación (una persona toma el chat); opcionalmente también los seguimientos. */
+  | 'pause_ai'
   | 'wait'
   /** Espera hasta que el lead responda o venza el tiempo máximo (2 salidas: yes/no). */
   | 'wait_reply'
@@ -31,6 +35,8 @@ export type WaitUnit = 'minutes' | 'hours' | 'days';
 export type WorkflowNodeData = {
   /** message: texto a enviar (admite variables {{name}} / {name}). send_media: texto que acompaña al archivo. */
   text?: string;
+  /** ai_message: indicación para la IA («pregúntale qué le está costando, distinto cada vez»). */
+  instruction?: string;
   /** send_media: id del archivo de la biblioteca. */
   media_id?: string;
   /** wait / wait_reply: cantidad + unidad de espera (en wait_reply, tiempo máximo). */
@@ -38,7 +44,7 @@ export type WorkflowNodeData = {
   unit?: WaitUnit;
   /** if_stage: estado con el que comparar. */
   stage?: string;
-  /** stop: cambiar de estado y/o pausar seguimientos al terminar. */
+  /** stop / pause_ai: cambiar de estado y/o pausar seguimientos. */
   set_stage?: string;
   pause_followups?: boolean;
   /** webhook: URL de salida (https) y cuerpo opcional (JSON con variables). */

@@ -298,8 +298,14 @@
 .node[data-kind="message"] {
   border-left-color: #3b82f6;
 }
+.node[data-kind="ai_message"] {
+  border-left-color: #6366f1;
+}
 .node[data-kind="send_media"] {
   border-left-color: #06b6d4;
+}
+.node[data-kind="pause_ai"] {
+  border-left-color: #fb7185;
 }
 .node[data-kind="wait"] {
   border-left-color: #eab308;

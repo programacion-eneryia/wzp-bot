@@ -48,6 +48,14 @@ export function resolveVariables(src: VariableSource): Record<string, string> {
     for (const [k, v] of Object.entries(fields)) set(k, v);
   }
 
+  // Identificador de la conversación en el setter: es el mismo `setter_id` que
+  // se guarda en el CRM (GHL) y con el que sus flujos llaman al webhook de
+  // control para pausar/activar la IA. Útil en el nodo «Enviar webhook» cuando
+  // el CRM no tiene el contacto (p. ej. leads de Instagram sin teléfono ni
+  // email). Va después de los campos del formulario para que nada lo pise.
+  set('setter_id', conv.id);
+  set('conversation_id', conv.id);
+
   return vars;
 }
 

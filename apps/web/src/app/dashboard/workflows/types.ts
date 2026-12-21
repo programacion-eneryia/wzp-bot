@@ -1,7 +1,9 @@
 export type NodeKind =
   | "start"
   | "message"
+  | "ai_message"
   | "send_media"
+  | "pause_ai"
   | "wait"
   | "wait_reply"
   | "if_replied"
@@ -13,6 +15,8 @@ export type NodeKind =
 export type WfNodeData = {
   kind: NodeKind;
   text?: string;
+  /** Indicación para la IA en "Mensaje con IA". */
+  instruction?: string;
   amount?: number;
   unit?: "minutes" | "hours" | "days";
   stage?: string;

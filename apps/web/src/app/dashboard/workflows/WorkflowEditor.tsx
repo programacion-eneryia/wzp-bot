@@ -41,12 +41,15 @@ type NodeData = {
   auth_token?: string;
   agent_id?: string;
   media_id?: string;
+  instruction?: string;
 };
 
 const META: Record<NodeKind, { label: string; branch?: boolean; terminal?: boolean }> = {
   start: { label: "Inicio" },
   message: { label: "Enviar mensaje" },
+  ai_message: { label: "Mensaje con IA" },
   send_media: { label: "Enviar archivo" },
+  pause_ai: { label: "Pausar IA" },
   wait: { label: "Esperar" },
   wait_reply: { label: "Esperar respuesta", branch: true },
   if_replied: { label: "¿Respondió?", branch: true },
@@ -59,11 +62,13 @@ const META: Record<NodeKind, { label: string; branch?: boolean; terminal?: boole
 /** "¿Respondió?" ya no se ofrece: "Esperar respuesta" hace lo mismo con tiempo máximo. */
 const PALETTE: NodeKind[] = [
   "message",
+  "ai_message",
   "send_media",
   "wait",
   "wait_reply",
   "if_stage",
   "webhook",
+  "pause_ai",
   "stop",
   "ai_handoff",
 ];
@@ -78,6 +83,7 @@ const VARIABLES: { value: string; label: string }[] = [
   { value: "source", label: "Fuente" },
   { value: "campaign", label: "Campaña" },
   { value: "stage", label: "Estado" },
+  { value: "setter_id", label: "ID del setter (setter_id)" },
 ];
 
 const UNIT_LABEL: Record<NonNullable<NodeData["unit"]>, string> = {
@@ -96,8 +102,22 @@ function summarize(d: NodeData, stageLabel: (k: string) => string = (k) => k): s
   switch (d.kind) {
     case "message":
       return d.text ? (d.text.length > 60 ? d.text.slice(0, 60) + "…" : d.text) : "(sin texto)";
+    case "ai_message":
+      return d.instruction
+        ? d.instruction.length > 60
+          ? d.instruction.slice(0, 60) + "…"
+          : d.instruction
+        : "(sin indicación)";
     case "send_media":
       return d.media_id ? "archivo de la biblioteca" : "(elige archivo)";
+    case "pause_ai":
+      return [
+        "la IA deja de contestar",
+        d.pause_followups ? "sin seguimientos" : null,
+        d.set_stage ? `→ ${stageLabel(d.set_stage)}` : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
     case "wait":
       return `${d.amount ?? 0} ${UNIT_LABEL[d.unit ?? "minutes"]}`;
     case "wait_reply":
@@ -274,6 +294,7 @@ function defaultsFor(kind: NodeKind): NodeData {
   if (kind === "wait") return { kind, amount: 1, unit: "hours" };
   if (kind === "wait_reply") return { kind, amount: 24, unit: "hours" };
   if (kind === "message") return { kind, text: "" };
+  if (kind === "ai_message") return { kind, instruction: "" };
   if (kind === "webhook") return { kind, url: "", body: "" };
   return { kind };
 }
@@ -525,6 +546,11 @@ function Editor({ workflow, onBack }: { workflow: Workflow; onBack: () => void }
       (n) => (n.data as NodeData).kind === "message" && !((n.data as NodeData).text ?? "").trim(),
     );
     if (emptyMsg) return "Hay un nodo de mensaje sin texto.";
+    const emptyAi = nodes.some(
+      (n) =>
+        (n.data as NodeData).kind === "ai_message" && !((n.data as NodeData).instruction ?? "").trim(),
+    );
+    if (emptyAi) return "Hay un nodo «Mensaje con IA» sin indicación.";
     const targets = new Set(edges.map((e) => e.target));
     const orphans = nodes.filter(
       (n) => (n.data as NodeData).kind !== "start" && !targets.has(n.id),
@@ -788,6 +814,58 @@ function Editor({ workflow, onBack }: { workflow: Workflow; onBack: () => void }
                 </label>
               )}
 
+              {selData.kind === "ai_message" && (
+                <>
+                  <label className={styles.field}>
+                    Indicación para la IA
+                    <textarea
+                      className={styles.textarea}
+                      rows={6}
+                      value={selData.instruction ?? ""}
+                      onChange={(e) => patchSelected({ instruction: e.target.value })}
+                      placeholder="pregúntale qué es lo que más le está costando ahora mismo, distinto cada vez y sin repetir lo que ya le preguntaste"
+                    />
+                  </label>
+                  <p className={styles.hint}>
+                    La IA redacta el mensaje para cada lead con su agente, la Base de Conocimiento y
+                    toda la conversación: a cada persona le llega algo distinto. Puede enviar un
+                    archivo de la biblioteca si la indicación lo pide (p. ej. «mándale el caso que
+                    encaje con su problema»). Si ve que no procede escribir (el lead se despidió, ya
+                    agendó…), no envía nada.
+                  </p>
+                </>
+              )}
+
+              {selData.kind === "pause_ai" && (
+                <>
+                  <label className={styles.check}>
+                    <input
+                      type="checkbox"
+                      checked={selData.pause_followups ?? false}
+                      onChange={(e) => patchSelected({ pause_followups: e.target.checked })}
+                    />
+                    Pausar también los seguimientos
+                  </label>
+                  <label className={styles.field}>
+                    Cambiar estado a (opcional)
+                    <select
+                      className={styles.input}
+                      value={selData.set_stage ?? ""}
+                      onChange={(e) => patchSelected({ set_stage: e.target.value })}
+                    >
+                      <option value="">— sin cambio —</option>
+                      <StageOptions pipelines={pipelines} />
+                    </select>
+                  </label>
+                  <p className={styles.hint}>
+                    La IA deja de contestar en este chat para que lo lleve una persona (igual que
+                    pausarla desde el inbox). Útil con el disparador «Al cambiar de estado»: p. ej.
+                    al pasar a «Para mí», la IA se pausa sola sin depender del CRM. Para volver a
+                    activarla usa «Pasar a IA» o el botón del inbox.
+                  </p>
+                </>
+              )}
+
               {selData.kind === "send_media" && (
                 <>
                   <label className={styles.field}>
@@ -997,8 +1075,9 @@ function Editor({ workflow, onBack }: { workflow: Workflow; onBack: () => void }
                   </label>
                   <span className={styles.hint}>
                     Si dejas el cuerpo vacío se envían los datos del lead (nombre, teléfono, email,
-                    fuente, campaña y campos del formulario). Puedes usar variables como {"{name}"} o{" "}
-                    {"{phone}"} en el cuerpo y en los headers.
+                    fuente, campaña y campos del formulario). Puedes usar variables como {"{name}"},{" "}
+                    {"{phone}"} o {"{setter_id}"} (el id de esta conversación, el mismo que se guarda en
+                    el CRM) en el cuerpo y en los headers.
                   </span>
                 </>
               )}

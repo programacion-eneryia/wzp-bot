@@ -3,6 +3,7 @@ import { SupabaseService } from '../supabase/supabase.service';
 import { MessagingService } from '../messaging/messaging.service';
 import { WorkflowsService, type WorkflowRow } from './workflows.service';
 import { AgentsService } from '../agents/agents.service';
+import { SetterService } from '../setter/setter.service';
 import { renderMessage, resolveVariables } from './variables';
 import { safeWebhookUrlOrNull } from '../common/url-safety';
 import type {
@@ -37,6 +38,7 @@ export class WorkflowEngineService {
     private readonly workflows: WorkflowsService,
     private readonly messaging: MessagingService,
     private readonly agents: AgentsService,
+    private readonly setter: SetterService,
   ) {}
 
   // ===========================================================================
@@ -233,6 +235,54 @@ export class WorkflowEngineService {
               content: text,
             });
           }
+          node = this.nextNode(def, node.id);
+          break;
+        }
+        case 'ai_message': {
+          // La IA redacta el mensaje según la indicación del negocio, con el
+          // agente del workflow (o el que atiende el chat) y todo el historial.
+          // Así cada lead recibe algo distinto y pertinente, no un texto fijo.
+          const instruction = (node.data?.instruction ?? '').trim();
+          if (instruction) {
+            try {
+              const bubbles = await this.setter.composeMessage(
+                run.organization_id,
+                run.conversation_id,
+                instruction,
+                { agentId: (wf.agent_id as string | null) ?? null, contactName: conv.row.contact_name as string | null },
+              );
+              for (const b of bubbles) {
+                if (!b.content && !b.media) continue;
+                const res = await this.messaging.enqueueWorkflowSend({
+                  orgId: run.organization_id,
+                  conversationId: run.conversation_id,
+                  content: b.content,
+                  mediaId: b.media?.id ?? null,
+                });
+                if (res.skipped) {
+                  this.logger.warn(`Workflow ${run.workflow_id}: mensaje con IA no enviado (${res.skipped})`);
+                  break;
+                }
+              }
+              if (bubbles.length === 0) {
+                this.logger.log(`Workflow ${run.workflow_id}: la IA decidió no escribir (conv ${run.conversation_id})`);
+              }
+            } catch (err) {
+              this.logger.error(`Workflow ${run.workflow_id}: no se pudo redactar el mensaje con IA: ${String(err)}`);
+            }
+          }
+          node = this.nextNode(def, node.id);
+          break;
+        }
+        case 'pause_ai': {
+          // Una persona toma el chat: la IA deja de contestar (y de hacer
+          // seguimientos si así se indica). Equivale a la orden "pausar" del
+          // webhook de control, pero sin depender de que el CRM tenga el contacto.
+          const update: Record<string, unknown> = { ai_enabled: false, respond_after: null, next_followup_at: null };
+          if (node.data?.pause_followups) update.followups_paused = true;
+          await this.supabase.admin.from('conversations').update(update).eq('id', run.conversation_id);
+          if (node.data?.set_stage) await this.applyStop(run.conversation_id, { ...node, data: { set_stage: node.data.set_stage } });
+          this.logger.log(`Workflow ${run.workflow_id}: IA pausada en la conversación ${run.conversation_id}`);
           node = this.nextNode(def, node.id);
           break;
         }
