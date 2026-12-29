@@ -543,8 +543,17 @@ export class MessagingService {
     if (isFromSelf(payload)) {
       const echoText = extractText(payload);
       const messageId = payload.message_id ? String(payload.message_id) : undefined;
-      if (echoText) {
+      // Instagram no devuelve el eco de un archivo sin texto: pone un texto fijo
+      // («You sent an audio clip.», «You sent a photo.»…). Si se tratara como
+      // texto, no coincidiría con nada nuestro y el audio que acaba de mandar el
+      // bot quedaría guardado como mensaje manual (y pausaría la IA en las
+      // cuentas que pausan al escribir a mano). Se trata como eco de archivo.
+      const placeholderKind = instagramPlaceholderKind(echoText);
+      if (echoText && !placeholderKind) {
         return { accountId, chatId, text: echoText, messageId, senderName, senderProviderId, fromSelf: true, sentAt };
+      }
+      if (placeholderKind) {
+        return this.resolveSelfMediaEcho(payload, accountId, chatId, owner, messageId, senderName, senderProviderId, sentAt, placeholderKind);
       }
       // Sin texto: una nota de voz, una foto… que alguien del equipo mandó desde
       // el móvil (o un archivo del bot). Antes se descartaba aquí mismo y la IA
@@ -742,6 +751,8 @@ export class MessagingService {
     senderName: string | undefined,
     senderProviderId: string | undefined,
     sentAt: string | undefined,
+    /** Tipo deducido del texto fijo de Instagram, por si el eco no trae adjuntos. */
+    fallbackKind?: NonNullable<IncomingEvent['mediaKind']>,
   ): Promise<IncomingEvent | null> {
     let atts = normalizeAttachments(payload.attachments);
     if (!atts.length && messageId) {
@@ -752,11 +763,11 @@ export class MessagingService {
         this.logger.warn(`No se pudo leer el mensaje propio ${messageId} en Unipile: ${String(err)}`);
       }
     }
-    if (!atts.length) return null;
+    if (!atts.length && !fallbackKind) return null;
 
     // Si el bot (o un agente desde el portal) acaba de mandar un archivo de este
     // tipo a este chat, el eco es suyo: fuera, sin pagar una transcripción.
-    const kind = attachmentKind(atts[0]);
+    const kind = attachmentKind(atts[0]) ?? fallbackKind;
     const conv = await this.findByChat(owner.orgId, owner.channelId, chatId, 'id');
     if (conv && messageId && (await this.messageExists(conv.id as string, messageId))) return null;
     if (conv && kind) {
@@ -768,7 +779,9 @@ export class MessagingService {
       }
     }
 
-    const { text } = await this.describeAttachmentsDetailed(atts, messageId, accountId);
+    const text = atts.length
+      ? (await this.describeAttachmentsDetailed(atts, messageId, accountId)).text
+      : mediaEchoLabel(kind);
     if (!text) return null;
     return {
       accountId,
@@ -2815,6 +2828,52 @@ function attachmentKind(a: UnipileAttachment | undefined): IncomingEvent['mediaK
   if (type === 'sticker' || type === 'gif') return 'sticker';
   if (type === 'file' || type === 'document' || mime) return 'document';
   return undefined;
+}
+
+/**
+ * Texto fijo con el que Instagram devuelve el eco de un archivo propio
+ * («You sent an audio clip.», «You sent a photo.»…). Devuelve el tipo de
+ * archivo, o `undefined` si el texto es un mensaje normal.
+ */
+export function instagramPlaceholderKind(text: string | undefined): NonNullable<IncomingEvent['mediaKind']> | undefined {
+  const t = (text ?? '').trim().replace(/[.!]+$/, '').toLowerCase();
+  const m = /^you sent (?:a|an) (audio clip|voice message|voice note|audio|photo|image|video|gif|sticker|attachment|file)$/.exec(t);
+  if (!m) return undefined;
+  switch (m[1]) {
+    case 'audio clip':
+    case 'voice message':
+    case 'voice note':
+    case 'audio':
+      return 'audio';
+    case 'photo':
+    case 'image':
+      return 'image';
+    case 'video':
+      return 'video';
+    case 'gif':
+    case 'sticker':
+      return 'sticker';
+    default:
+      return 'document';
+  }
+}
+
+/** Etiqueta del historial para un eco de archivo del que no tenemos el adjunto. */
+function mediaEchoLabel(kind: IncomingEvent['mediaKind']): string {
+  switch (kind) {
+    case 'audio':
+      return '[Nota de voz]';
+    case 'image':
+      return '[Imagen]';
+    case 'video':
+      return '[Vídeo]';
+    case 'sticker':
+      return '[Sticker]';
+    case 'document':
+      return '[Documento]';
+    default:
+      return '[Archivo]';
+  }
 }
 
 /** Copia del payload acotada para guardarla en el panel de errores. */
