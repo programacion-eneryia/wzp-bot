@@ -105,8 +105,12 @@ export class OpenRouterService implements OnModuleInit {
         // Caché de prompt automática (Anthropic): el punto de corte avanza solo
         // con el historial, así cada turno de la misma conversación reutiliza
         // el anterior. Los bloques con `cache_control` explícito (system prompt
-        // estable) se respetan además de esto.
-        ...(model.startsWith('anthropic/') ? { cache_control: { type: 'ephemeral' } } : {}),
+        // estable) se respetan además de esto. Solo en las respuestas del
+        // setter: en llamadas sueltas (etiquetado, resúmenes…) el historial no
+        // se repite y escribir la caché solo encarece la llamada un 25 %.
+        ...(model.startsWith('anthropic/') && options.purpose === 'respond'
+          ? { cache_control: { type: 'ephemeral' } }
+          : {}),
       }),
     });
 

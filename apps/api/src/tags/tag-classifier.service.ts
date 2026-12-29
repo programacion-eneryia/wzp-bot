@@ -1,7 +1,7 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { CreditsService } from '../billing/credits.service';
-import { OpenRouterService } from '../openrouter/openrouter.service';
+import { OpenRouterService, cachedBlock } from '../openrouter/openrouter.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import { SetterConfigService } from '../setter/setter-config.service';
 import { TagsService } from './tags.service';
@@ -161,7 +161,10 @@ export class TagClassifierService {
 
     const raw = await this.openrouter.chat(
       [
-        { role: 'system', content: system },
+        // El system prompt (oferta + catálogo de etiquetas) es el mismo para
+        // todas las conversaciones de la cuenta: se marca para la caché de
+        // prompt del proveedor; la transcripción, que cambia, va aparte.
+        { role: 'system', content: [cachedBlock(system)] },
         {
           role: 'user',
           content: `CONVERSACIÓN CON ${contactName ?? 'el lead'}:\n\n${transcript}`,
