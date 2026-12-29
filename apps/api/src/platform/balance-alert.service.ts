@@ -63,14 +63,37 @@ export class BalanceAlertService {
     };
     this.last = balance;
 
-    if (low && Date.now() - this.lastNotifiedAt > 24 * 3600_000) {
+    // Con menos de un día de margen el aviso pasa a ser cada hora (y por
+    // correo): con 44 $ y "~9 días" el saldo se agotó en 14 h porque el gasto
+    // se multiplicó por diez de golpe. Ocurrió en producción.
+    const critical = low && (remaining < 10 || (daysLeft !== null && daysLeft < 1));
+    const minGapMs = critical ? 3600_000 : 24 * 3600_000;
+    if (low && !(await this.notifiedRecently(minGapMs))) {
       this.lastNotifiedAt = Date.now();
-      const msg = `Saldo del proveedor de IA bajo: quedan ${remaining.toFixed(2)} $ (gasto ≈ ${dailyBurnUsd.toFixed(2)} $/día${daysLeft !== null ? `, ~${daysLeft} días` : ''}). Si se agota, el agente deja de responder en TODAS las cuentas.`;
+      const msg =
+        `Saldo del proveedor de IA ${critical ? 'CRÍTICO' : 'bajo'}: quedan ${remaining.toFixed(2)} $ (gasto ≈ ${dailyBurnUsd.toFixed(2)} $/día${daysLeft !== null ? `, ~${daysLeft} días` : ''}). ` +
+        `Si se agota, el agente deja de responder en TODAS las cuentas.`;
       this.logger.warn(msg);
       await this.errors.log({ level: 'warn', source: 'balance', message: msg, detail: { ...balance } });
       await this.notifyPlatformAdmins(msg);
     }
     return balance;
+  }
+
+  /**
+   * ¿Ya se avisó hace menos de `gapMs`? Se mira en `error_logs` y no solo en
+   * memoria: en serverless cada tick del cron puede ser una instancia nueva y
+   * la memoria se pierde (se llegó a avisar cada hora en vez de una vez al día).
+   */
+  private async notifiedRecently(gapMs: number): Promise<boolean> {
+    if (Date.now() - this.lastNotifiedAt < gapMs) return true;
+    const { count } = await this.supabase.admin
+      .from('error_logs')
+      .select('id', { count: 'exact', head: true })
+      .eq('source', 'balance')
+      .eq('level', 'warn')
+      .gte('created_at', new Date(Date.now() - gapMs).toISOString());
+    return (count ?? 0) > 0;
   }
 
   private async dailyBurn(): Promise<number> {

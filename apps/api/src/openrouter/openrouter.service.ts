@@ -2,6 +2,7 @@ import { HttpException, Injectable, Logger, OnModuleInit, Optional } from '@nest
 import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../supabase/supabase.service';
 import { CreditsService } from '../billing/credits.service';
+import { EmailService } from '../email/email.service';
 
 /**
  * Bloque de texto de un mensaje. `cache_control` marca el final de un prefijo
@@ -69,6 +70,7 @@ export class OpenRouterService implements OnModuleInit {
     private readonly supabase: SupabaseService,
     // Opcional para no acoplar los tests/scripts al módulo de cobro.
     @Optional() private readonly wallet?: CreditsService,
+    @Optional() private readonly email?: EmailService,
   ) {}
 
   onModuleInit() {
@@ -112,8 +114,13 @@ export class OpenRouterService implements OnModuleInit {
     if (!res.ok) {
       this.logger.error(`OpenRouter ${res.status}: ${text}`);
       if (res.status === 402) {
+        // Saldo del proveedor agotado: es un problema de la plataforma, no del
+        // cliente. El texto lo ve el cliente (Playground, panel): no debe
+        // pedirle que recargue nada ni hablar de saldo. El detalle va al log.
+        this.logger.error('Proveedor de IA sin saldo (402): el setter no puede responder hasta recargar');
+        void this.notifyExhausted();
         throw new HttpException(
-          'La IA se ha quedado sin saldo: hay que recargar créditos para que vuelva a responder.',
+          'La IA no está disponible en este momento por una incidencia del servicio. Ya estamos en ello; vuelve a intentarlo en unos minutos.',
           503,
         );
       }
@@ -266,6 +273,46 @@ export class OpenRouterService implements OnModuleInit {
       }
     } catch (err) {
       this.logger.warn(`No se pudo registrar el consumo de IA: ${String(err)}`);
+    }
+  }
+
+  /**
+   * Aviso inmediato (panel → Errores + correo a los admins de plataforma) la
+   * primera vez que el proveedor responde 402. El aviso de "saldo bajo" del
+   * cron es preventivo y horario; este es el de "YA está parado". Se repite
+   * como mucho cada hora mientras dure (dedupe persistente en error_logs, no
+   * en memoria: en serverless cada tick puede ser una instancia nueva).
+   */
+  private async notifyExhausted(): Promise<void> {
+    try {
+      const since = new Date(Date.now() - 60 * 60_000).toISOString();
+      const { count } = await this.supabase.admin
+        .from('error_logs')
+        .select('id', { count: 'exact', head: true })
+        .eq('source', 'balance')
+        .eq('level', 'error')
+        .gte('created_at', since);
+      if ((count ?? 0) > 0) return;
+      const message =
+        'SALDO DEL PROVEEDOR DE IA AGOTADO: el setter ha dejado de responder en TODAS las cuentas (402). Recarga ahora; los mensajes pendientes se reintentan solos cada 10 minutos durante 24 h.';
+      await this.supabase.admin
+        .from('error_logs')
+        .insert({ level: 'error', source: 'balance', message, status_code: 402 });
+      if (!this.email) return;
+      const { data } = await this.supabase.admin.from('profiles').select('email').eq('is_platform_admin', true);
+      for (const row of data ?? []) {
+        if (!row.email) continue;
+        await this.email.send({
+          to: row.email as string,
+          template: 'provider_balance_low',
+          content: {
+            subject: 'URGENTE: el setter se ha quedado sin saldo de IA',
+            html: `<p>${message}</p>`,
+          },
+        });
+      }
+    } catch (err) {
+      this.logger.warn(`No se pudo avisar del saldo agotado: ${String(err)}`);
     }
   }
 
