@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
 import { UnipileService, type UnipileAttachment } from '../unipile/unipile.service';
 import { OpenRouterService } from '../openrouter/openrouter.service';
@@ -499,21 +499,33 @@ export class MessagingService {
           return true;
         } catch (err) {
           // Reintento cada 15 min; tras OUTBOX_MAX_ATTEMPTS se aparca (send_after
-          // nulo) con el error a la vista en vez de insistir para siempre.
+          // nulo) con el error a la vista en vez de insistir para siempre. Los
+          // rechazos del proveedor que no cambian repitiendo la misma petición
+          // (404 chat inexistente, 415 archivo no admitido, 422 mensaje
+          // inválido) se aparcan a la primera.
           const attempts = ((row.attempts as number | null) ?? 0) + 1;
-          await this.supabase.admin
+          const permanent = isPermanentSendError(err);
+          const parked = permanent || attempts >= OUTBOX_MAX_ATTEMPTS;
+          const { error: updErr } = await this.supabase.admin
             .from('outbox')
             .update({
               locked_at: null,
               last_error: String(err),
-              send_after:
-                attempts >= OUTBOX_MAX_ATTEMPTS ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
+              send_after: parked ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
             })
             .eq('id', row.id);
-          this.logger.error(`Error enviando outbox ${row.id}: ${String(err)}`);
+          if (updErr) {
+            // Sin esto la fila quedaría bloqueada y el lock caducado la
+            // reintentaría cada 3 min para siempre.
+            this.logger.error(`No se pudo actualizar la fila del outbox ${row.id}: ${updErr.message}`);
+            await this.supabase.admin.from('outbox').update({ locked_at: null }).eq('id', row.id);
+          }
+          this.logger.error(`Error enviando outbox ${row.id}${parked ? ' (aparcado)' : ''}: ${String(err)}`);
           void this.errorLog.log({
             source: 'outbox',
-            message: `No se pudo enviar un mensaje programado (conv ${String(row.conversation_id)}, intento ${attempts}): ${String(err).slice(0, 800)}`,
+            message:
+              `No se pudo enviar un mensaje programado (conv ${String(row.conversation_id)}, intento ${attempts}` +
+              `${parked ? ', no se reintentará' : ''}): ${String(err).slice(0, 800)}`,
             organizationId: row.organization_id as string,
           });
           return false;
@@ -2837,6 +2849,17 @@ function attachmentKind(a: UnipileAttachment | undefined): IncomingEvent['mediaK
   if (type === 'sticker' || type === 'gif') return 'sticker';
   if (type === 'file' || type === 'document' || mime) return 'document';
   return undefined;
+}
+
+/**
+ * Errores de envío que no se arreglan repitiendo la misma petición: chat que
+ * ya no existe (404), archivo que el canal no admite (415) o mensaje que el
+ * proveedor rechaza por inválido (422). Reintentarlos solo hace ruido.
+ */
+export function isPermanentSendError(err: unknown): boolean {
+  const status =
+    err instanceof HttpException ? err.getStatus() : Number(/\((\d{3})\)\s*$/.exec(String(err))?.[1]);
+  return status === 404 || status === 415 || status === 422;
 }
 
 /**
