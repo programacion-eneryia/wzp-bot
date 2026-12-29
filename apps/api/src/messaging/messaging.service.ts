@@ -1280,6 +1280,7 @@ export class MessagingService {
     conv: Record<string, unknown>,
     chatId: string | null,
     text: string,
+    typingMs = 0,
   ): Promise<string | null> {
     try {
       if (chatId || conv.transport !== 'unipile') {
@@ -1289,6 +1290,7 @@ export class MessagingService {
           text,
           channelId: conv.channel_id as string | null,
           to: (conv.contact_handle ?? conv.contact_external_id) as string | null,
+          typingMs,
         });
         return chatId;
       }
@@ -1612,12 +1614,17 @@ export class MessagingService {
     await sleep(randomSeconds(behavior.first_reply_min_s, behavior.first_reply_max_s) * 1000);
 
     let target: string | null = chatId || null;
+    // En WhatsApp el tiempo de "tecleo" de cada burbuja se muestra como
+    // "escribiendo…" en el móvil del lead (lo simula el proveedor antes de
+    // soltar el mensaje) en vez de ser una espera muda. En los demás canales el
+    // proveedor no ofrece el indicador y se mantiene la pausa de siempre.
+    const typingSupported = conv.transport === 'unipile' && conv.provider === 'whatsapp' && Boolean(target);
     for (const b of bubbles) {
       if (await this.newerInboundExists(conversationId, watermark)) {
         this.logger.log(`Llegó un mensaje nuevo; abortando respuesta vieja (${conversationId})`);
         return;
       }
-      await sleep(b.delayMs);
+      if (!typingSupported || !b.content) await sleep(b.delayMs);
       if (await this.newerInboundExists(conversationId, watermark)) {
         this.logger.log(`Llegó un mensaje nuevo; abortando respuesta vieja (${conversationId})`);
         return;
@@ -1627,7 +1634,7 @@ export class MessagingService {
       const text = b.content ? await this.withCalendarPrefill(orgId, conversationId, conv, agent, b.content) : '';
       if (text) {
         try {
-          target = await this.deliverBotText(orgId, conversationId, conv, target, text);
+          target = await this.deliverBotText(orgId, conversationId, conv, target, text, typingSupported ? b.delayMs : 0);
         } catch (err) {
           // Se relanza para que generateAndSend reprograme la respuesta: si no,
           // el lead se queda sin contestar para siempre.
@@ -2016,11 +2023,13 @@ export class MessagingService {
     }
 
     const watermark = conv.last_inbound_at as string | null;
+    const typingSupported = conv.transport === 'unipile' && conv.provider === 'whatsapp' && Boolean(chatId);
     for (const b of bubbles) {
       if (await this.newerInboundExists(conversationId, watermark)) return stop('el lead escribió mientras tanto');
-      await sleep(Math.min(b.delayMs, 8_000));
+      const pauseMs = Math.min(b.delayMs, 8_000);
+      if (!typingSupported) await sleep(pauseMs);
       const text = await this.withCalendarPrefill(orgId, conversationId, conv, agent, b.content);
-      chatId = await this.deliverBotText(orgId, conversationId, conv, chatId, text);
+      chatId = await this.deliverBotText(orgId, conversationId, conv, chatId, text, typingSupported ? pauseMs : 0);
       await this.supabase.admin.from('messages').insert({
         conversation_id: conversationId,
         organization_id: orgId,

@@ -42,12 +42,14 @@ export class TransportService {
     text: string;
     channelId?: string | null;
     to?: string | null;
+    /** Mostrar "escribiendo…" este tiempo antes de enviar (donde el canal lo permita). */
+    typingMs?: number;
   }): Promise<void> {
     const transport = asTransport(params.transport);
     switch (transport) {
       case 'unipile': {
         if (!params.chatId) throw new Error('Falta chatId para enviar por Unipile');
-        await this.unipile.sendMessageToChat(params.chatId, params.text);
+        await this.unipile.sendMessageToChat(params.chatId, params.text, { typingMs: params.typingMs });
         return;
       }
       case 'whatsapp_cloud': {

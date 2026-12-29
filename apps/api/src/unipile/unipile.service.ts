@@ -44,6 +44,8 @@ export type UnipileChat = {
 const JUST_SENT_MS = 3 * 60_000;
 const JUST_SENT_TRIES = 5;
 const JUST_SENT_POLL_MS = 2_000;
+/** Tope del "escribiendo…" simulado por mensaje (WhatsApp). */
+const MAX_TYPING_MS = 20_000;
 
 function msgTimeMs(m: UnipileMessage): number {
   const t = Date.parse(String(m.timestamp ?? m.date ?? ''));
@@ -289,9 +291,15 @@ export class UnipileService implements OnModuleInit {
    * Envía un mensaje de texto a un chat existente. Unipile espera multipart/
    * form-data (soporta adjuntos), así que no usamos el helper JSON.
    */
-  async sendMessageToChat(chatId: string, text: string): Promise<void> {
+  async sendMessageToChat(chatId: string, text: string, opts: { typingMs?: number } = {}): Promise<void> {
     const form = new FormData();
     form.append('text', text);
+    // "Escribiendo…" durante ese tiempo antes de que salga el mensaje (solo
+    // WhatsApp; el proveedor lo ignora en los demás canales). Acotado para no
+    // dejar la petición colgada si el cálculo del retardo se dispara.
+    if (opts.typingMs && opts.typingMs > 0) {
+      form.append('typing_duration', String(Math.min(Math.round(opts.typingMs), MAX_TYPING_MS)));
+    }
 
     const res = await fetch(`${this.baseUrl}/chats/${chatId}/messages`, {
       method: 'POST',
