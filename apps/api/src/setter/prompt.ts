@@ -38,11 +38,34 @@ export function buildSystemPrompt(
   leadContext?: string | null,
   globalBasePrompt?: string | null,
 ): string {
+  const parts = buildSystemPromptParts(ctx, contactName, availabilityText, leadContext, globalBasePrompt);
+  return [parts.stable, parts.dynamic].filter(Boolean).join('\n\n');
+}
+
+/**
+ * El system prompt en dos partes para la caché de prompt del proveedor:
+ * `stable` es todo lo que no cambia entre conversaciones del mismo agente
+ * (entrenamiento, instrucciones, biblioteca, negocio, reglas, formato) y
+ * `dynamic` lo propio de esta llamada (nombre, fecha y hora, info del lead,
+ * huecos de agenda). Así el bloque grande se cobra a precio de caché (~10 %)
+ * en vez de pagarlo entero en cada respuesta. Ocurrió en producción: un agente
+ * con 60.000 caracteres de instrucciones y 50 archivos costaba 0,14 $ por
+ * respuesta y vació el saldo del proveedor en una mañana.
+ */
+export function buildSystemPromptParts(
+  ctx: PromptContext,
+  contactName?: string | null,
+  availabilityText?: string | null,
+  leadContext?: string | null,
+  globalBasePrompt?: string | null,
+): { stable: string; dynamic: string } {
   const { business, agent } = ctx;
   const company = business.company_name ? ` de ${business.company_name}` : '';
   const kind = agent.kind;
 
   const sections: string[] = [];
+  /** Secciones que dependen de la conversación o del momento (fuera de la caché). */
+  const dynamic: string[] = [];
 
   // Entrenamiento base de plataforma: reglas/estilo comunes que el super-admin
   // define y que TODAS las subcuentas heredan. Va primero para enmarcar todo lo
@@ -82,7 +105,7 @@ export function buildSystemPrompt(
 
   const cleanName = normalizeContactName(contactName);
   if (cleanName) {
-    sections.push(
+    dynamic.push(
       `# CON QUIÉN HABLAS\nLa persona se llama ${cleanName}. Puedes llamarla por su nombre de vez en cuando para que sea cercano, pero SIN abusar (no en cada mensaje).`,
     );
   }
@@ -90,7 +113,7 @@ export function buildSystemPrompt(
   // El modelo no tiene reloj: sin esto se inventa la hora ("ya son las 7") y
   // no sabe calcular "mañana" o "en unas horas". Ocurrió en producción.
   if (ctx.now) {
-    sections.push(
+    dynamic.push(
       `# FECHA Y HORA ACTUAL\n` +
         `Ahora mismo, en la zona horaria de la persona (${ctx.now.timezone}), es ${ctx.now.text}. ` +
         `Usa SIEMPRE este dato para cualquier referencia temporal (hoy, mañana, esta tarde, fin de semana, "ya es la hora"…). ` +
@@ -134,7 +157,7 @@ export function buildSystemPrompt(
   // la de cualificación). El bot DEBE tenerlo en cuenta para adaptar el trato.
   const leadInfo = (leadContext ?? '').trim();
   if (leadInfo) {
-    sections.push(
+    dynamic.push(
       `# INFO DEL LEAD (lo que dejó al registrarse — TENLO MUY EN CUENTA)\n` +
         `Esto es lo que esta persona indicó en el formulario/anuncio por el que entró. ` +
         `Úsalo para adaptar tu enfoque desde el primer mensaje (p. ej. si dijo que NO quiere ayuda o que no le interesa, respétalo y NO insistas como si fuera un lead caliente; si mostró interés, ve al grano con naturalidad). No repitas esta info literalmente ni la leas en voz alta:\n${leadInfo}`,
@@ -222,8 +245,9 @@ export function buildSystemPrompt(
           `Compártelo de forma natural (no de golpe nada más empezar). Confirma que lo ha reservado y, si dudan, ayúdales.`,
       );
     } else if (agent.calendar_mode === 'slots') {
+      // Los huecos libres cambian en cada llamada: fuera de la caché.
       const slots = (availabilityText ?? '').trim();
-      sections.push(
+      dynamic.push(
         `# AGENDAR LA LLAMADA (modo huecos)\n` +
           `Cuando la persona esté cualificada y dispuesta, ofrécele 2 o 3 huecos concretos para una llamada de ${agent.call_duration_min} min y deja que elija. ` +
           (slots
@@ -294,7 +318,8 @@ Responde con un único mensaje muy corto, sin comillas, sin emojis y sin tu nomb
     );
   }
 
-  return sections.join('\n\n');
+  // Lo propio de esta conversación va al final, justo antes del historial.
+  return { stable: sections.join('\n\n'), dynamic: dynamic.join('\n\n') };
 }
 
 /**

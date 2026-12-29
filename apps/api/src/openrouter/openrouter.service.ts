@@ -3,10 +3,26 @@ import { ConfigService } from '@nestjs/config';
 import { SupabaseService } from '../supabase/supabase.service';
 import { CreditsService } from '../billing/credits.service';
 
+/**
+ * Bloque de texto de un mensaje. `cache_control` marca el final de un prefijo
+ * reutilizable (caché de prompt de Anthropic; OpenRouter lo traduce para
+ * OpenAI/Gemini y lo ignora donde no aplica).
+ */
+export type ChatContentBlock = {
+  type: 'text';
+  text: string;
+  cache_control?: { type: 'ephemeral'; ttl?: '5m' | '1h' };
+};
+
 export type ChatMessage = {
   role: 'system' | 'user' | 'assistant';
-  content: string;
+  content: string | ChatContentBlock[];
 };
+
+/** Marca un texto como prefijo cacheable. */
+export function cachedBlock(text: string): ChatContentBlock {
+  return { type: 'text', text, cache_control: { type: 'ephemeral' } };
+}
 
 export type ChatOptions = {
   model?: string;
@@ -84,6 +100,11 @@ export class OpenRouterService implements OnModuleInit {
         max_tokens: options.maxTokens ?? 600,
         // Pide a OpenRouter que incluya el coste real de la generación.
         usage: { include: true },
+        // Caché de prompt automática (Anthropic): el punto de corte avanza solo
+        // con el historial, así cada turno de la misma conversación reutiliza
+        // el anterior. Los bloques con `cache_control` explícito (system prompt
+        // estable) se respetan además de esto.
+        ...(model.startsWith('anthropic/') ? { cache_control: { type: 'ephemeral' } } : {}),
       }),
     });
 
@@ -106,12 +127,21 @@ export class OpenRouterService implements OnModuleInit {
         completion_tokens?: number;
         total_tokens?: number;
         cost?: number;
+        prompt_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
       };
+      cache_discount?: number | null;
     };
 
     // Registro de consumo (no bloquea ni rompe la respuesta si falla).
     if (options.orgId && data.usage) {
       void this.recordUsage(options, model, data.usage);
+      const cached = data.usage.prompt_tokens_details?.cached_tokens ?? 0;
+      if (data.usage.prompt_tokens && data.usage.prompt_tokens >= 1024) {
+        this.logger.log(
+          `Caché de prompt (${options.purpose ?? 'chat'}): ${cached}/${data.usage.prompt_tokens} tokens leídos de caché` +
+            (typeof data.cache_discount === 'number' ? `, ahorro ${data.cache_discount.toFixed(4)} $` : ''),
+        );
+      }
     }
 
     const choice = data.choices?.[0];

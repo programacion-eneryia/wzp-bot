@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { OpenRouterService, type ChatMessage } from '../openrouter/openrouter.service';
+import { OpenRouterService, cachedBlock, type ChatMessage } from '../openrouter/openrouter.service';
 import { SupabaseService } from '../supabase/supabase.service';
 import { CalendarService } from '../calendar/calendar.service';
 import { PlatformSettingsService } from '../platform/platform-settings.service';
@@ -22,7 +22,7 @@ import {
 import { dropInternalReasoning, stripThinkingBlocks } from '../common/reasoning';
 import {
   BUBBLE_SEPARATOR,
-  buildSystemPrompt,
+  buildSystemPromptParts,
   humanDelayMs,
   humanizePunctuation,
   splitBubbles,
@@ -499,18 +499,22 @@ export class SetterService {
       this.logger.warn(`No se pudo cargar la biblioteca de archivos: ${String(err)}`);
     }
 
+    // El system prompt va en dos bloques: el estable (igual para todas las
+    // conversaciones de este agente) marcado para la caché de prompt del
+    // proveedor, y el propio de esta llamada (nombre, hora, lead, huecos).
+    const prompt = buildSystemPromptParts(
+      // El formato de salida (burbujas o un solo mensaje) debe ser el mismo
+      // que luego aplica toBubbles: el del agente si tiene ajustes propios.
+      { business: effectiveBehavior(cfg, agent), agent, stageNames, now: { text: nowText, timezone }, mediaAssets },
+      opts.contactName,
+      availabilityText,
+      leadContext,
+      globalBasePrompt,
+    );
     const messages: ChatMessage[] = [
       {
         role: 'system',
-        content: buildSystemPrompt(
-          // El formato de salida (burbujas o un solo mensaje) debe ser el mismo
-          // que luego aplica toBubbles: el del agente si tiene ajustes propios.
-          { business: effectiveBehavior(cfg, agent), agent, stageNames, now: { text: nowText, timezone }, mediaAssets },
-          opts.contactName,
-          availabilityText,
-          leadContext,
-          globalBasePrompt,
-        ),
+        content: [cachedBlock(prompt.stable), ...(prompt.dynamic ? [{ type: 'text' as const, text: prompt.dynamic }] : [])],
       },
       // Cada mensaje lleva su fecha/hora: así el modelo sabe cuánto tiempo ha
       // pasado y no confunde "mañana" con "dentro de diez minutos".
