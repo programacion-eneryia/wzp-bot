@@ -92,6 +92,8 @@ export type UnipileAttendee = {
     /** Teléfono real ya formateado, p.ej. "+34618026118". */
     phone_number?: string;
     lid?: string;
+    /** Instagram/Messenger: el @usuario (sin arroba). */
+    public_identifier?: string;
     [key: string]: unknown;
   };
   [key: string]: unknown;

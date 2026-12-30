@@ -373,6 +373,10 @@ export class InboxService {
       .single();
     if (error) throw error;
 
+    // Al encender la IA, si el contacto ya escribió y nadie le contestó, el
+    // bot le responde en el próximo tick (no espera a que vuelva a escribir).
+    if (update.ai_enabled === true) await this.messaging.respondIfLeadWaiting(id);
+
     // Mantenemos el CRM sincronizado: si cambia la etapa, actualizamos el lead.
     const newStage = (update.stage as string | undefined) ?? undefined;
     if (newStage) {

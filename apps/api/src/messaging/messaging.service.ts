@@ -1,6 +1,6 @@
 import { BadRequestException, HttpException, Injectable, Logger } from '@nestjs/common';
 import { SupabaseService } from '../supabase/supabase.service';
-import { UnipileService, type UnipileAttachment } from '../unipile/unipile.service';
+import { UnipileService, type UnipileAttachment, type UnipileAttendee } from '../unipile/unipile.service';
 import { OpenRouterService } from '../openrouter/openrouter.service';
 import { SetterService } from '../setter/setter.service';
 import { SetterConfigService } from '../setter/setter-config.service';
@@ -215,7 +215,15 @@ export class MessagingService {
       // El handle solo se cambia por un teléfono real, nunca por un id `@lid`.
       const phone = phoneFromJid(evt.senderProviderId);
       if (phone && phone !== conv.contact_handle) contactUpdate.contact_handle = phone;
-      else if (!conv.contact_handle && evt.senderProviderId) {
+      else if (channel.provider === 'instagram' && isOpaqueHandle(conv.contact_handle as string | null)) {
+        // Instagram: el webhook solo trae el id numérico; el @usuario hay que
+        // pedirlo. Se hace una vez (cuando ya lo tenemos no se vuelve a pedir)
+        // para que el chat muestre a quién pertenece y la lista de silenciados
+        // (que guarda @usuarios) pueda coincidir.
+        const username = (await this.chatContact(evt.chatId)).username;
+        if (username) contactUpdate.contact_handle = `@${username}`;
+        else if (!conv.contact_handle && evt.senderProviderId) contactUpdate.contact_handle = evt.senderProviderId;
+      } else if (!conv.contact_handle && evt.senderProviderId) {
         contactUpdate.contact_handle = evt.senderProviderId;
       }
       await this.supabase.admin
@@ -501,17 +509,20 @@ export class MessagingService {
           // Reintento cada 15 min; tras OUTBOX_MAX_ATTEMPTS se aparca (send_after
           // nulo) con el error a la vista en vez de insistir para siempre. Los
           // rechazos del proveedor que no cambian repitiendo la misma petición
-          // (404 chat inexistente, 415 archivo no admitido, 422 mensaje
-          // inválido) se aparcan a la primera.
+          // (404 chat inexistente, 415 archivo no admitido) se aparcan a la
+          // primera. El «destinatario no alcanzable» (422) de Instagram sí puede
+          // cambiar: la persona aún no ha aceptado la solicitud de mensaje; se
+          // reintenta espaciado (1 h, 2 h, 4 h, 8 h, 16 h) por si la acepta.
           const attempts = ((row.attempts as number | null) ?? 0) + 1;
           const permanent = isPermanentSendError(err);
           const parked = permanent || attempts >= OUTBOX_MAX_ATTEMPTS;
+          const retryMs = isRecipientUnreachableError(err) ? 3600_000 * 2 ** (attempts - 1) : 15 * 60_000;
           const { error: updErr } = await this.supabase.admin
             .from('outbox')
             .update({
               locked_at: null,
               last_error: String(err),
-              send_after: parked ? null : new Date(Date.now() + 15 * 60_000).toISOString(),
+              send_after: parked ? null : new Date(Date.now() + retryMs).toISOString(),
             })
             .eq('id', row.id);
           if (updErr) {
@@ -577,7 +588,13 @@ export class MessagingService {
     // Texto e id que viajan EN el webhook. Es la fuente fiable: no depende de que
     // la lista de mensajes de Unipile ya refleje el mensaje (esa lectura puede ir
     // con retraso y hacía que se descartaran mensajes reales del lead).
-    const payloadText = extractText(payload);
+    const rawPayloadText = extractText(payload);
+    // Instagram describe los archivos del contacto con un texto fijo («Fulano
+    // sent a voice message.») que NO existe en el mensaje real (que solo trae
+    // el adjunto). Si se tomara por texto, la nota de voz llegaría al bot como
+    // esa frase y no se transcribiría: se trata como mensaje sin texto para
+    // seguir por el camino de los adjuntos (descarga + transcripción).
+    const payloadText = instagramContactPlaceholderKind(rawPayloadText) ? '' : rawPayloadText;
     const payloadId = payload.message_id ? String(payload.message_id) : undefined;
 
     // Lectura best-effort de Unipile. La usamos SOLO para: (a) recuperar el texto
@@ -645,6 +662,12 @@ export class MessagingService {
       if (!text) {
         if (!atts.length && !latestIsSelf) atts = latestAttachments;
         text = await this.describeAttachments(atts, msgId, accountId);
+      }
+      if (!text) {
+        // Instagram nos dijo qué tipo de archivo era aunque no lo podamos bajar:
+        // al menos queda constancia en el chat y el bot sabe que mandó algo.
+        const kind = instagramContactPlaceholderKind(rawPayloadText);
+        if (kind) text = kind === 'audio' ? '[Nota de voz que no se ha podido escuchar]' : mediaEchoLabel(kind);
       }
       if (!text) {
         this.logger.warn(`Webhook sin texto ni adjuntos. Claves: ${Object.keys(payload).join(', ')}`);
@@ -907,7 +930,12 @@ export class MessagingService {
           .gte('created_at', since)
           .order('created_at', { ascending: false })
           .limit(30);
-        return (recent ?? []).some((m) => normalizeForCompare(String(m.content ?? '')) === wanted);
+        // Un texto enviado junto a un archivo se guarda como «texto\n[Audio: …]»
+        // y su eco llega solo con el texto: se compara también sin la etiqueta.
+        return (recent ?? []).some((m) => {
+          const stored = normalizeForCompare(String(m.content ?? ''));
+          return stored === wanted || stripMediaLabels(stored) === wanted;
+        });
       };
       // Lo que enviamos nosotros se guarda justo después de enviarlo: si el eco
       // llega antes, esperamos antes de tomarlo como mensaje manual. Cuando
@@ -2284,6 +2312,57 @@ export class MessagingService {
    * destino desde la conversación (chat existente → sendText; sin chat → primer
    * contacto vía startChat) y respeta el espaciado + horario activo del outbox.
    */
+  /**
+   * ¿Está el contacto de esta conversación en la lista de silenciados (global
+   * o del agente que la atiende)? Se consulta antes de encender la IA o de
+   * mandar un mensaje automático, además de al responder.
+   */
+  async isConversationSilenced(orgId: string, conversationId: string): Promise<boolean> {
+    const { data: conv } = await this.supabase.admin
+      .from('conversations')
+      .select('contact_external_id, contact_handle, agent_id, channel_id, mode')
+      .eq('id', conversationId)
+      .eq('organization_id', orgId)
+      .maybeSingle();
+    if (!conv) return false;
+    const candidates = [conv.contact_external_id, conv.contact_handle].filter(Boolean) as string[];
+    if (candidates.length === 0) return false;
+    const agent = await this.agents.resolveForConversation(orgId, {
+      agent_id: conv.agent_id as string | null,
+      channel_id: conv.channel_id as string | null,
+      mode: conv.mode as string | null,
+    });
+    return this.silenced.isAnySilenced(orgId, candidates, agent?.id ?? null);
+  }
+
+  /**
+   * Al encender la IA en un chat (desde el inbox o con «Pasar a IA»), si el
+   * último mensaje es del contacto y nadie le contestó, el bot responde en el
+   * próximo tick. Si el último es nuestro, espera a que escriba. Sin esto, los
+   * chats que entraban con la IA apagada seguían sin respuesta tras activarla
+   * hasta que el lead volvía a escribir.
+   */
+  async respondIfLeadWaiting(conversationId: string): Promise<boolean> {
+    const { data: last } = await this.supabase.admin
+      .from('messages')
+      .select('role, metadata')
+      .eq('conversation_id', conversationId)
+      .in('role', ['contact', 'assistant', 'agent'])
+      .order('created_at', { ascending: false })
+      .limit(5);
+    const relevant = (last ?? []).find(
+      (m) => (m.metadata as { source?: string } | null)?.source !== 'external_first_contact',
+    );
+    if (relevant?.role !== 'contact') return false;
+    await this.supabase.admin
+      .from('conversations')
+      .update({ respond_after: new Date().toISOString() })
+      .eq('id', conversationId)
+      .eq('ai_enabled', true)
+      .is('respond_after', null);
+    return true;
+  }
+
   async enqueueWorkflowSend(params: {
     orgId: string;
     conversationId: string;
@@ -2297,6 +2376,11 @@ export class MessagingService {
       .eq('id', params.conversationId)
       .maybeSingle();
     if (!conv) return { skipped: 'sin conversación' };
+    // La lista de silenciados vale también para los mensajes de los workflows:
+    // a esos contactos no se les escribe nada automático.
+    if (await this.isConversationSilenced(params.orgId, params.conversationId)) {
+      return { skipped: 'contacto silenciado' };
+    }
 
     const chatId = (conv.unipile_chat_id ?? conv.contact_external_id) as string | null;
     const transport = (conv.transport as string | null) ?? undefined;
@@ -2507,11 +2591,10 @@ export class MessagingService {
       const other = attendees.find((a) => !(a.is_self === 1 || a.is_self === true));
       if (other) {
         // Instagram/Messenger: el identificador público es el @usuario (en
-        // WhatsApp es el teléfono, que ya va en `phone`).
-        const pub = String(other.public_identifier ?? '')
-          .trim()
-          .replace(/^@/, '');
-        const username = /^[a-z0-9._]{2,60}$/i.test(pub) && /[a-z]/i.test(pub) ? pub : null;
+        // WhatsApp es el teléfono, que ya va en `phone`). En Instagram viene
+        // dentro de `specifics` (arriba solo está el id numérico), así que se
+        // miran los dos sitios.
+        const username = instagramUsername(other);
         return { name: other.name?.trim() || null, phone: phoneOfAttendee(other), username };
       }
       // Solo estamos nosotros: es el chat "mensajes a mí mismo" de WhatsApp.
@@ -2810,7 +2893,10 @@ export class MessagingService {
     if (error) throw error;
 
     // Dispara el workflow "Cuando entra una conversación nueva" (si existe).
-    void this.workflowTrigger.fire(orgId, created.id as string, 'conversation_created');
+    // Se espera a que quede inscrito: el lead acaba de escribir, y justo después
+    // `pauseWorkflowRuns` debe encontrar el run para pausarlo (si se inscribiera
+    // más tarde, seguiría solo y mandaría la apertura a alguien que ya habló).
+    await this.workflowTrigger.fire(orgId, created.id as string, 'conversation_created');
     return created;
   }
 
@@ -2853,13 +2939,27 @@ function attachmentKind(a: UnipileAttachment | undefined): IncomingEvent['mediaK
 
 /**
  * Errores de envío que no se arreglan repitiendo la misma petición: chat que
- * ya no existe (404), archivo que el canal no admite (415) o mensaje que el
- * proveedor rechaza por inválido (422). Reintentarlos solo hace ruido.
+ * ya no existe (404) o archivo que el canal no admite (415). Reintentarlos
+ * solo hace ruido.
  */
 export function isPermanentSendError(err: unknown): boolean {
-  const status =
-    err instanceof HttpException ? err.getStatus() : Number(/\((\d{3})\)\s*$/.exec(String(err))?.[1]);
-  return status === 404 || status === 415 || status === 422;
+  const status = sendErrorStatus(err);
+  return status === 404 || status === 415;
+}
+
+/**
+ * «Recipient cannot be reached» (422): en Instagram, la persona aún no ha
+ * aceptado nuestra solicitud de mensaje (o no nos sigue), así que solo admite
+ * el primero. Puede cambiar si la acepta más tarde: se reintenta espaciado.
+ */
+export function isRecipientUnreachableError(err: unknown): boolean {
+  return sendErrorStatus(err) === 422;
+}
+
+function sendErrorStatus(err: unknown): number | undefined {
+  if (err instanceof HttpException) return err.getStatus();
+  const m = /\((\d{3})\)\s*$/.exec(String(err));
+  return m ? Number(m[1]) : undefined;
 }
 
 /**
@@ -2869,9 +2969,24 @@ export function isPermanentSendError(err: unknown): boolean {
  */
 export function instagramPlaceholderKind(text: string | undefined): NonNullable<IncomingEvent['mediaKind']> | undefined {
   const t = (text ?? '').trim().replace(/[.!]+$/, '').toLowerCase();
-  const m = /^you sent (?:a|an) (audio clip|voice message|voice note|audio|photo|image|video|gif|sticker|attachment|file)$/.exec(t);
-  if (!m) return undefined;
-  switch (m[1]) {
+  const m = /^you sent (?:a|an|some) (audio clip|voice message|voice note|audio|photo|image|video|gif|sticker|attachment|attachments|file)$/.exec(t);
+  return m ? placeholderKindOf(m[1]) : undefined;
+}
+
+/**
+ * Lo mismo para un archivo del CONTACTO: Instagram lo anuncia como «Fulano sent
+ * a voice message.» (con el nombre del remitente delante). El mensaje real
+ * lleva el adjunto y ningún texto.
+ */
+export function instagramContactPlaceholderKind(text: string | undefined): NonNullable<IncomingEvent['mediaKind']> | undefined {
+  const t = (text ?? '').trim().replace(/[.!]+$/, '').toLowerCase();
+  if (!t || t.includes('\n') || t.length > 160) return undefined;
+  const m = /^(?!you )\S.* sent (?:a|an|some) (audio clip|voice message|voice note|audio|photo|image|video|gif|sticker|attachment|attachments|file)$/.exec(t);
+  return m ? placeholderKindOf(m[1]) : undefined;
+}
+
+function placeholderKindOf(word: string): NonNullable<IncomingEvent['mediaKind']> {
+  switch (word) {
     case 'audio clip':
     case 'voice message':
     case 'voice note':
@@ -3048,6 +3163,42 @@ function normalizeName(text: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
+}
+
+/**
+ * @usuario de Instagram/Messenger de un participante (sin la arroba), o null si
+ * no lo hay. Instagram lo manda en `specifics.public_identifier`; arriba, en
+ * `public_identifier`, solo va el id numérico, que no sirve para que el usuario
+ * lo reconozca ni para la lista de silenciados (que guarda @usuarios).
+ */
+export function instagramUsername(att: UnipileAttendee | undefined): string | null {
+  if (!att) return null;
+  for (const raw of [att.specifics?.public_identifier, att.public_identifier]) {
+    const pub = String(raw ?? '')
+      .trim()
+      .replace(/^@/, '');
+    if (/^[a-z0-9._]{2,60}$/i.test(pub) && /[a-z]/i.test(pub)) return pub;
+  }
+  return null;
+}
+
+/** ¿Este handle NO identifica al contacto para una persona (id numérico interno o vacío)? */
+export function isOpaqueHandle(handle: string | null | undefined): boolean {
+  const h = (handle ?? '').trim();
+  return !h || /^\d+$/.test(h) || /@lid$/.test(h);
+}
+
+/**
+ * Quita las marcas de archivo con las que se guarda un envío («[Audio: A1]»,
+ * «[Vídeo: …]», «[Imagen: …]», «[Documento: …]») para comparar solo el texto
+ * que de verdad salió como mensaje.
+ */
+export function stripMediaLabels(text: string): string {
+  return text
+    .split('\n')
+    .filter((line) => !/^\[(Audio|Vídeo|Video|Imagen|Documento|Archivo|Sticker|Nota de voz)(:[^\]]*)?\]$/.test(line.trim()))
+    .join('\n')
+    .trim();
 }
 
 export function normalizeForCompare(text: string): string {

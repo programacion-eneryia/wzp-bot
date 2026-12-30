@@ -183,25 +183,31 @@ export class AgentsService {
   }
 
   /**
-   * Arranque de una conversación nueva que llega por un canal: la IA solo se
-   * enciende si hay un agente predeterminado para conversaciones nuevas. Si el
-   * canal tiene un agente asignado, atiende ese (es más específico).
+   * Arranque de una conversación nueva que llega por un canal: la IA se
+   * enciende si el canal tiene un agente asignado (es el más específico) o, si
+   * no, si hay un agente predeterminado para conversaciones nuevas. Sin ninguno
+   * de los dos, el chat entra con la IA en pausa.
    * No fija `agent_id`: se resuelve en cada mensaje (canal → predeterminado).
+   *
+   * Antes el agente del canal solo contaba cuando además había un predeterminado
+   * en la cuenta: las cuentas que asignaban el agente por canal (y ninguno como
+   * predeterminado) recibían cada chat nuevo con la IA apagada y sin que nadie
+   * contestara.
    */
   async initialForConversation(orgId: string, channelId: string | null): Promise<InitialAssignment> {
     const active = (await this.list(orgId)).filter((a) => a.is_active);
-    const def = active.find((a) => a.is_default_conversation) ?? null;
-    if (!def) {
-      return { agent: null, ai_enabled: false, stage: await this.firstStageOf(orgId, null), agent_id: null };
-    }
-    let agent = def;
+    let agent: Agent | null = null;
     if (channelId) {
       const { data: ch } = await this.supabase.admin
         .from('channels')
         .select('agent_id')
         .eq('id', channelId)
         .maybeSingle();
-      agent = (ch?.agent_id && active.find((a) => a.id === ch.agent_id)) || def;
+      agent = (ch?.agent_id && active.find((a) => a.id === ch.agent_id)) || null;
+    }
+    agent ??= active.find((a) => a.is_default_conversation) ?? null;
+    if (!agent) {
+      return { agent: null, ai_enabled: false, stage: await this.firstStageOf(orgId, null), agent_id: null };
     }
     return { agent, ai_enabled: true, stage: await this.firstStageOf(orgId, agent), agent_id: null };
   }

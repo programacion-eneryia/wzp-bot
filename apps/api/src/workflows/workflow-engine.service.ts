@@ -383,10 +383,18 @@ export class WorkflowEngineService {
               this.logger.warn(`Pasar a IA: agente ${agentId} no válido (${String(err)})`);
             }
           }
+          // Un contacto silenciado no pasa a la IA: el flujo termina sin encenderla.
+          if (await this.messaging.isConversationSilenced(run.organization_id, run.conversation_id)) {
+            this.logger.log(`Pasar a IA: contacto silenciado, la IA sigue apagada (conv ${run.conversation_id})`);
+            await this.finish(run.id, 'completed');
+            return;
+          }
           await this.supabase.admin
             .from('conversations')
             .update({ ai_enabled: true })
             .eq('id', run.conversation_id);
+          // Si el lead ya escribió y nadie le contestó, la IA le responde ahora.
+          await this.messaging.respondIfLeadWaiting(run.conversation_id);
           await this.finish(run.id, 'completed');
           return;
         }
